@@ -1,6 +1,6 @@
 # HLA-PSVR2
 
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-Support_this_project-8466FF?style=for-the-badge&logo=buymeacoffee&logoColor=white)](https://buymeacoffee.com/theghostonline) [![Ko-fi](https://img.shields.io/badge/Ko--fi-8466FF?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/theghostonline)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-Support_this_project-8466FF?style=for-the-badge&logo=buymeacoffee&logoColor=white)](https://buymeacoffee.com/theghostonline) [![Ko-fi](https://img.shields.io/badge/Ko--fi-8466FF?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/theghostonline) [![Discord](https://img.shields.io/badge/Discord-%23hla--psvr2-8466FF?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/kKfWqQwnYM)
 
 Play the **PC version of Half-Life: Alyx** in **PlayStation VR2**, on a
 jailbroken PS5, from its own tile on the home screen.
@@ -125,6 +125,15 @@ payload SDK, Lapy, OpenComposite, gbe_fork) into `refs/` and `dl/`.
   be reserved but not used, and the game closed while it started.
 - `vrtitle/` builds the tile: the prospero-win title patch, the staging
   script, the runtime patches and the profile.
+
+## Support
+
+If you're enjoying Half-Life: Alyx in PS VR2, you can buy me a coffee.
+
+<a href="https://buymeacoffee.com/theghostonline"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-violet.png" alt="Buy Me a Coffee" height="50"></a> <a href="https://ko-fi.com/theghostonline"><img src="https://theghostonline.dev/assets/img/kofi-button.png" alt="Support on Ko-fi" height="50"></a>
+
+Can't donate? A star or a bug report with your firmware and game version helps too.
+Every release gets posted on Discord, and it's the quickest place to get help: [#hla-psvr2](https://discord.gg/kKfWqQwnYM).
 
 ## License
 
