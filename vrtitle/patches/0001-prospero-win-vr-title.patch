@@ -1,0 +1,825 @@
+diff --git a/native/pw_audio_ps5.c b/native/pw_audio_ps5.c
+index 496bc27..31ce13c 100644
+--- a/native/pw_audio_ps5.c
++++ b/native/pw_audio_ps5.c
+@@ -40,15 +40,21 @@ int pw_audio_ps5_platform_ops(PwAudioPs5Ops *ops)
+ #endif
+ }
+ 
++int pw_audio_ps5_user=PW_AUDIO_PS5_USER_SYSTEM, pw_audio_ps5_type=PW_AUDIO_PS5_PORT_MAIN;
++
+ int pw_audio_ps5_open_port(const PwAudioPs5Ops *ops,int *handle)
+ {
+     int32_t volumes[8];
+     if(!ops || !handle || !ops->init || !ops->open || !ops->volume || !ops->close)
+         return PW_ERR_PRECONDITION;
+     if(ops->init()<0)return PW_ERR_STATE;
+-    int port=ops->open(PW_AUDIO_PS5_USER_SYSTEM,PW_AUDIO_PS5_PORT_MAIN,
++    int port=ops->open(pw_audio_ps5_user,pw_audio_ps5_type,
+         PW_AUDIO_PS5_PORT_INDEX,PW_AUDIO_PS5_GRAIN,PW_AUDIO_PS5_RATE,
+         PW_AUDIO_PS5_FORMAT_S16_STEREO);
++    if(port<0 && (pw_audio_ps5_user!=PW_AUDIO_PS5_USER_SYSTEM || pw_audio_ps5_type!=PW_AUDIO_PS5_PORT_MAIN))
++        port=ops->open(PW_AUDIO_PS5_USER_SYSTEM,PW_AUDIO_PS5_PORT_MAIN,
++            PW_AUDIO_PS5_PORT_INDEX,PW_AUDIO_PS5_GRAIN,PW_AUDIO_PS5_RATE,
++            PW_AUDIO_PS5_FORMAT_S16_STEREO);
+     if(port<0)return PW_ERR_STATE;
+     for(unsigned i=0;i<8;i++)volumes[i]=PW_AUDIO_PS5_VOLUME_0DB;
+     if(ops->volume(port,PW_AUDIO_PS5_VOLUME_FLAGS,volumes)<0) {
+@@ -57,3 +63,18 @@ int pw_audio_ps5_open_port(const PwAudioPs5Ops *ops,int *handle)
+     *handle=port;
+     return PW_OK;
+ }
++
++#ifndef PW_AUDIO_PS5_HOST_TEST
++extern int sceAudioOutGetPortState(int,void *);
++/* SceAudioOutPortState: output is a mask of the outputs the port reaches
++ * (0x01 the TV/HDMI, 0x40 headphones, 0x80 external). */
++int pw_audio_ps5_port_state(int handle,unsigned *output,unsigned *reroutes)
++{
++    struct { uint16_t output; uint8_t channel,pad; int16_t volume; uint16_t reroute;
++             uint64_t flag,reserved[2]; } state;
++    memset(&state,0,sizeof(state));
++    if(sceAudioOutGetPortState(handle,&state)<0)return PW_ERR_STATE;
++    *output=state.output; *reroutes=state.reroute;
++    return PW_OK;
++}
++#endif
+diff --git a/native/pw_audio_ps5.h b/native/pw_audio_ps5.h
+index deed9ca..552a1d1 100644
+--- a/native/pw_audio_ps5.h
++++ b/native/pw_audio_ps5.h
+@@ -28,5 +28,12 @@ int pw_audio_ps5_platform_ops(PwAudioPs5Ops *);
+  * then calls ops->output(*handle, grain) and ops->close(*handle).
+  * PW_ERR_STATE when the library refuses. */
+ int pw_audio_ps5_open_port(const PwAudioPs5Ops *ops,int *handle);
++/* The user and port type the port is opened for: the system user's main
++ * port by default. A PS VR2 title opens the player's voice port, which the
++ * system plays in the headset only; the main port if that is refused. */
++extern int pw_audio_ps5_user, pw_audio_ps5_type;
++/* The outputs a port reaches now (a SceAudioOutPortState mask) and how often
++ * it has been rerouted. */
++int pw_audio_ps5_port_state(int handle,unsigned *output,unsigned *reroutes);
+ 
+ #endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 65a2111..eb9fcb3 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -56,7 +56,9 @@
+ #include <time.h>
+ #include <unistd.h>
+ 
++#ifndef PW_TITLE_ID
+ #define PW_TITLE_ID "PPSA99995"
++#endif
+ #define PW_APP_NAME "prospero-win-wine64"
+ 
+ /* Where the title's Wine runtime can be seen: /app0 inside the sandbox;
+@@ -66,7 +68,23 @@
+ /* Its 64-bit PE modules, among them the WoW64 CPU backends. */
+ #define PW_WINE64_PE_RUNTIME "/win/wine/lib/wine/x86_64-windows"
+ #define PW_SANDBOX_APP0 "/mnt/sandbox/" PW_TITLE_ID "_000/app0"
+-static const char *const runtime_roots[] = { "/app0", PW_SANDBOX_APP0 };
++/* The sandbox is <title>_000 unless the last run's has not gone yet: a
++ * quick relaunch got _001 and found no runtime at _000. Found once /data
++ * (the real root) is granted. */
++static char sandbox_app0[64] = PW_SANDBOX_APP0;
++static const char *runtime_roots[] = { "/app0", sandbox_app0 };
++static void find_sandbox_app0(void)
++{
++    struct stat st;
++    char path[96];
++    for (int n = 9; n >= 0; n--) {
++        snprintf(path, sizeof(path), "/mnt/sandbox/" PW_TITLE_ID "_%03d/app0/eboot.bin", n);
++        if (stat(path, &st) == 0) {
++            snprintf(sandbox_app0, sizeof(sandbox_app0), "/mnt/sandbox/" PW_TITLE_ID "_%03d/app0", n);
++            return;
++        }
++    }
++}
+ /* The title's data: profiles/, input/, prefix/ and prefixes/<name>. */
+ #define PW_WINE64_ROOT_DATA "/data/prospero-win"            /* when /data is granted */
+ #define PW_WINE64_ROOT_SANDBOX "/download0/prospero-win"    /* sandbox fallback */
+@@ -235,9 +253,11 @@ static const PwPadKeyMap pad_open_map[] = { { PAD_CROSS, 0x20, 0, 0, "cross" } }
+ 
+ 
+ int sceSystemServiceLoadExec(const char *path, char *const argv[]);
++int sceSysmoduleLoadModule(uint16_t id);
+ int32_t sceKernelLoadStartModule(const char *path, size_t argc, const void *argv,
+                                  uint32_t flags, const void *option, int *result);
+ int sceKernelGetModuleInfo(int32_t handle, void *info);
++int sceUserServiceGetForegroundUser(int32_t *user);
+ int sceKernelAvailableFlexibleMemorySize(size_t *bytes);
+ 
+ /* libkernel's description of one mapping of the title's own address space
+@@ -385,6 +405,7 @@ static int audio_port = -1;
+ /* Grains played, and those with any sound in them. */
+ static volatile unsigned long audio_grains, audio_audible;
+ 
++
+ static int wine_audio(void *context, const int16_t *frames)
+ {
+     (void)context;
+@@ -602,15 +623,49 @@ static int capture_fd(int fd, PwFdForward *forward)
+ 
+ static PwWineLaunch launch;
+ 
++#ifdef PW_VR_TITLE
++/* A PS VR2 title: wineopenxr.prx (PS5XR inside) holds the headset, and
++ * VrTracker2 faults if the process ends with it live, so every way out of
++ * this process takes it down first. The module is found through ntdll's
++ * dlsym, which searches every Unix module Wine loaded. */
++static const PwPrxDescriptor *vr_ntdll;
++static void vr_title_shutdown(const char *why)
++{
++    static int done;
++    void *(*dl_sym)(void *, const char *);
++    void (*shutdown)(void) = NULL;
++
++    if (done || !vr_ntdll) return;
++    done = 1;
++    dl_sym = (void *(*)(void *, const char *))(uintptr_t)pw_prx_lookup(vr_ntdll, "dlsym");
++    if (dl_sym) shutdown = (void (*)(void))(uintptr_t)dl_sym(NULL, "wineopenxr_shutdown");
++    PS5LOG_LOG("PW_WINE64 vr shutdown why=%s loaded=%d", why, shutdown != NULL);
++    if (shutdown) shutdown();
++}
++#else
++static void vr_title_shutdown(const char *why) { (void)why; }
++#endif
++
+ /* Replace this process with the title again: app's game, or the launcher
+  * when app is NULL. /app0 is not visible once /data is granted, so the
+  * sandbox's view of the same eboot is tried next. Returns only on failure. */
+ static void restart_title(const PwWineApp *app, uint32_t cycle, const char *reason)
+ {
+-    static const char *const eboots[] = { "/app0/eboot.bin", PW_SANDBOX_APP0 "/eboot.bin" };
++    static char sandbox_eboot[80];
++    const char *const eboots[] = { "/app0/eboot.bin", sandbox_eboot };
++    snprintf(sandbox_eboot, sizeof(sandbox_eboot), "%s/eboot.bin", sandbox_app0);
+     static char storage[2 * PW_WINE_LAUNCH_PATH_MAX + 64];
+     char *next[PW_WINE_LAUNCH_ARGS];
+ 
++    vr_title_shutdown(reason);
++#ifdef PW_TILE_PROFILE
++    /* A game's own tile has no launcher to go back to: Home. */
++    if (!app) {
++        PS5LOG_LOG("PW_WINE64 tile exit reason=%s", reason);
++        pw_diagnostics_close(reason);
++        _exit(0);
++    }
++#endif
+     if (!pw_wine_launch_argv(app, cycle, storage, sizeof(storage), next, PW_WINE_LAUNCH_ARGS)) {
+         PS5LOG_LOG("PW_WINE64 restart refused: arguments do not fit");
+         return;
+@@ -636,6 +691,475 @@ static void on_exit_report(void)
+ 
+ /* ---- library ------------------------------------------------------------ */
+ 
++#ifdef PW_TILE_GAME_EXE
++/* A game's own tile carries its mod files, prefix and profile template in
++ * app0/pcvr. Before the profiles load: find the player's game folder, put the
++ * mod files beside the game, make the prefix on the first run, and write the
++ * profile for the folder found. */
++#include <dirent.h>
++#include <limits.h>
++#include <fcntl.h>
++#include <sys/time.h>
++#ifndef PW_TILE_GAME_DIR
++#define PW_TILE_GAME_DIR "pcvr/" PW_TILE_PROFILE
++#endif
++typedef struct notify_request { char reserved[45]; char message[3075]; } notify_request_t;
++int sceKernelSendNotificationRequest(int, notify_request_t *, size_t, int);
++
++static void tile_notify(const char *message)
++{
++    notify_request_t request;
++
++    memset(&request, 0, sizeof(request));
++    snprintf(request.message, sizeof(request.message), "%s", message);
++    (void)sceKernelSendNotificationRequest(0, &request, sizeof(request), 0);
++}
++
++/* 1 copied, 0 already there, -1 failed. */
++static int tile_copy_file(const char *src, const char *dst, int only_missing)
++{
++    static char buffer[1 << 20];
++    char part[PATH_MAX];
++    struct stat from, to;
++    ssize_t n = 0;
++    int in, out, ok = 1;
++
++    if (stat(src, &from) != 0) return -1;
++    /* Kept in step by size and time: a copy takes the app's file time, so an
++     * update of the same size still lands (2 s of slack for FAT drives). */
++    if (stat(dst, &to) == 0 && (only_missing || (to.st_size == from.st_size &&
++        to.st_mtime - from.st_mtime <= 2 && from.st_mtime - to.st_mtime <= 2))) return 0;
++    snprintf(part, sizeof(part), "%s.part", dst);
++    if ((in = open(src, O_RDONLY)) < 0) return -1;
++    if ((out = open(part, O_WRONLY | O_CREAT | O_TRUNC, 0777)) < 0) {
++        close(in);
++        return -1;
++    }
++    while (ok && (n = read(in, buffer, sizeof(buffer))) > 0)
++        ok = write(out, buffer, (size_t)n) == n;
++    close(in);
++    if (close(out) != 0 || n < 0) ok = 0;
++    if (!ok || rename(part, dst) != 0) {
++        unlink(part);
++        return -1;
++    }
++    struct timeval times[2] = { { from.st_atime, 0 }, { from.st_mtime, 0 } };
++    (void)utimes(dst, times);
++    return 1;
++}
++
++static int tile_copy_tree(const char *src, const char *dst, int only_missing, unsigned *copied)
++{
++    char from[PATH_MAX], to[PATH_MAX];
++    struct dirent *entry;
++    struct stat st;
++    DIR *dir = opendir(src);
++    int status = 0, n;
++
++    if (!dir) return -1;
++    (void)mkdir(dst, 0777);
++    while ((entry = readdir(dir)) != NULL) {
++        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
++        snprintf(from, sizeof(from), "%s/%s", src, entry->d_name);
++        snprintf(to, sizeof(to), "%s/%s", dst, entry->d_name);
++        if (stat(from, &st) != 0) status = -1;
++        else if (S_ISDIR(st.st_mode)) {
++            if (tile_copy_tree(from, to, only_missing, copied) != 0) status = -1;
++        } else if ((n = tile_copy_file(from, to, only_missing)) < 0) status = -1;
++        else *copied += (unsigned)n;
++    }
++    closedir(dir);
++    return status;
++}
++
++static int tile_has_exe(const char *dir)
++{
++    char path[PATH_MAX];
++    struct stat st;
++
++    snprintf(path, sizeof(path), "%s/%s", dir, PW_TILE_GAME_EXE);
++    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
++}
++
++/* dir itself, or one folder inside it (a copied "<game name>" folder). */
++static int tile_game_in(char *dir, size_t size)
++{
++    char inner[PATH_MAX];
++    struct dirent *entry;
++    struct stat st;
++    DIR *d;
++
++    if (tile_has_exe(dir)) return 1;
++    if (!(d = opendir(dir))) return 0;
++    while ((entry = readdir(d)) != NULL) {
++        if (entry->d_name[0] == '.') continue;
++        snprintf(inner, sizeof(inner), "%s/%s", dir, entry->d_name);
++        if (stat(inner, &st) == 0 && S_ISDIR(st.st_mode) && tile_has_exe(inner)) {
++            snprintf(dir, size, "%s", inner);
++            closedir(d);
++            return 1;
++        }
++    }
++    closedir(d);
++    return 0;
++}
++
++static int tile_find_game(const char *profile_path, char *dir, size_t size)
++{
++    static const char *const roots[] = { "/data", "/mnt/usb0", "/mnt/usb1", "/mnt/usb2", "/mnt/usb3",
++                                         "/mnt/usb4", "/mnt/usb5", "/mnt/usb6", "/mnt/usb7",
++                                         "/mnt/ext0", "/mnt/ext1" };
++    char line[PATH_MAX + 64];
++    FILE *f;
++
++    for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
++        snprintf(dir, size, "%s/%s", roots[i], PW_TILE_GAME_DIR);
++        if (tile_game_in(dir, size)) return 1;
++    }
++    /* The folder an earlier profile named (a game kept somewhere else). */
++    if (!(f = fopen(profile_path, "r"))) return 0;
++    while (fgets(line, sizeof(line), f)) {
++        if (strncmp(line, "working_directory = Z:", 22) != 0) continue;
++        snprintf(dir, size, "%s", line + 22);
++        dir[strcspn(dir, "\r\n")] = 0;
++        for (char *c = dir; *c; c++)
++            if (*c == '\\') *c = '/';
++        fclose(f);
++        return dir[0] == '/' && tile_has_exe(dir);
++    }
++    fclose(f);
++    return 0;
++}
++
++/* The template with every @GAMEDIR@ replaced by the folder as a Windows path. */
++static int tile_write_profile(const char *template_path, const char *path, const char *dir)
++{
++    static char text[16384], out[20480], old[20480];
++    char windows[PATH_MAX + 4];
++    size_t length, used = 0, w;
++    const char *at, *p;
++    FILE *f;
++
++    snprintf(windows, sizeof(windows), "Z:%s", dir);
++    for (char *c = windows; *c; c++)
++        if (*c == '/') *c = '\\';
++    w = strlen(windows);
++    if (!(f = fopen(template_path, "r"))) return -1;
++    length = fread(text, 1, sizeof(text) - 1, f);
++    fclose(f);
++    text[length] = 0;
++    for (p = text; (at = strstr(p, "@GAMEDIR@")) != NULL; p = at + 9) {
++        if (used + (size_t)(at - p) + w >= sizeof(out)) return -1;
++        memcpy(out + used, p, (size_t)(at - p));
++        used += (size_t)(at - p);
++        memcpy(out + used, windows, w);
++        used += w;
++    }
++    if (used + strlen(p) >= sizeof(out)) return -1;
++    memcpy(out + used, p, strlen(p) + 1);
++    used += strlen(p);
++    if ((f = fopen(path, "r"))) {
++        length = fread(old, 1, sizeof(old) - 1, f);
++        fclose(f);
++        old[length] = 0;
++        if (length == used && !memcmp(old, out, used)) return 0;
++    }
++    if (!(f = fopen(path, "w"))) return -1;
++    length = fwrite(out, 1, used, f);
++    if (fclose(f) != 0 || length != used) return -1;
++    return 1;
++}
++
++/* Settings the tile keeps in the game folder's own files, from
++ * app0/pcvr/game-settings: one "<file> KEY=VALUE" per line. The KEY= line is
++ * set to the value (or added), on every start, in files made by an earlier
++ * version too. Returns the files changed, or -1 when one could not be written. */
++static int tile_apply_settings(const char *app0, const char *dir)
++{
++    static char text[65536], out[66048];
++    char path[PATH_MAX], part[PATH_MAX + 8], line[512];
++    int changed = 0, failed = 0;
++    FILE *list, *f;
++
++    snprintf(path, sizeof(path), "%s/pcvr/game-settings", app0);
++    if (!(list = fopen(path, "r"))) return 0;
++    while (fgets(line, sizeof(line), list)) {
++        char *key, *eq, *at = NULL, *end;
++        size_t length, key_length, setting_length, used;
++
++        line[strcspn(line, "\r\n")] = 0;
++        if (line[0] == '#' || !(key = strchr(line, ' ')) || strstr(line, "..")) continue;
++        *key++ = 0;
++        if (!(eq = strchr(key, '=')) || eq == key) continue;
++        key_length = (size_t)(eq - key) + 1;
++        setting_length = strlen(key);
++        snprintf(path, sizeof(path), "%s/%s", dir, line);
++        if (!(f = fopen(path, "rb"))) continue;
++        length = fread(text, 1, sizeof(text) - 1, f);
++        fclose(f);
++        text[length] = 0;
++        for (char *p = text; p; p = (p = strchr(p, '\n')) ? p + 1 : NULL)
++            if (!strncmp(p, key, key_length)) { at = p; break; }
++        if (at) {
++            end = at + strcspn(at, "\r\n");
++            if ((size_t)(end - at) == setting_length && !memcmp(at, key, setting_length)) continue;
++            used = (size_t)(at - text);
++            memcpy(out, text, used);
++        } else {
++            /* Added at the end, with the file's own line ending. */
++            used = length;
++            memcpy(out, text, used);
++            if (used && out[used - 1] != '\n') out[used++] = '\n';
++            end = text + length;
++        }
++        memcpy(out + used, key, setting_length);
++        used += setting_length;
++        if (!at) used += (size_t)snprintf(out + used, sizeof(out) - used, strchr(text, '\r') ? "\r\n" : "\n");
++        memcpy(out + used, end, length - (size_t)(end - text));
++        used += length - (size_t)(end - text);
++        snprintf(part, sizeof(part), "%s.part", path);
++        if (!(f = fopen(part, "wb"))) {
++            failed = 1;
++            continue;
++        }
++        length = fwrite(out, 1, used, f);
++        if (fclose(f) != 0 || length != used || rename(part, path) != 0) {
++            unlink(part);
++            failed = 1;
++            continue;
++        }
++        changed++;
++    }
++    fclose(list);
++    return failed ? -1 : changed;
++}
++
++#ifdef PW_TILE_STEAM_APPID
++/* The game's Steam API. A Steam copy's DLL needs the Steam client, which can't
++ * run beside the game, and copies made to start without Steam bring emulators
++ * of their own: some read memory the console keeps execute-only, which ends
++ * the game (SYSTEM_XO_VIOLATION) right after the DLL loads. Until the game has
++ * saved, the tile swaps in the Goldberg emulator (gbe_fork, LGPL) it carries in
++ * app0/pcvr/steam and keeps the game's own DLL as steam_api64.dll.orig. A game
++ * that has saved keeps its DLL: its saves are tied to that DLL's account. */
++#ifndef PW_TILE_DLC_PREFIX
++#define PW_TILE_DLC_PREFIX "re_dlc_stm_"
++#endif
++/* Where the game keeps steam_api64.dll, under its folder ("" for beside the exe at the top). */
++#ifndef PW_TILE_STEAM_DIR
++#define PW_TILE_STEAM_DIR ""
++#endif
++int sceSystemServiceParamGetInt(int, int *);
++
++/* 1 written, 0 already so (or there, with only_missing), -1 failed. */
++static int tile_write_text(const char *path, const char *text, int only_missing)
++{
++    char old[4096];
++    size_t length = strlen(text), n;
++    FILE *f;
++
++    if ((f = fopen(path, "r"))) {
++        n = fread(old, 1, sizeof(old), f);
++        fclose(f);
++        if (only_missing || (n == length && !memcmp(old, text, length))) return 0;
++    }
++    if (!(f = fopen(path, "w"))) return -1;
++    n = fwrite(text, 1, length, f);
++    if (fclose(f) != 0 || n != length) return -1;
++    return 1;
++}
++
++/* The console's language as Steam names it (SCE_SYSTEM_SERVICE_PARAM_ID_LANG).
++ * Latin American Spanish is "spanish" and the two languages RE Engine games
++ * don't know are English. */
++static const char *tile_steam_language(void)
++{
++    static const char *const names[] = {
++        "japanese", "english", "french", "spanish", "german", "italian", "dutch", "portuguese", "russian",
++        "koreana", "tchinese", "schinese", "finnish", "swedish", "danish", "norwegian", "polish", "brazilian",
++        "english", "turkish", "spanish", "arabic", "french", "czech", "hungarian", "greek", "romanian", "thai",
++        "english", "english", "ukrainian" };
++    int id = 1;
++
++    if (sceSystemServiceParamGetInt(1, &id) != 0 || id < 0 || (size_t)id >= sizeof(names) / sizeof(names[0]))
++        return "english";
++    return names[id];
++}
++
++/* Whether dir holds a file, a few folders deep. */
++static int tile_has_file(const char *dir, int depth)
++{
++    char path[PATH_MAX];
++    struct dirent *entry;
++    struct stat st;
++    DIR *d;
++    int found = 0;
++
++    if (depth > 4 || !(d = opendir(dir))) return 0;
++    while (!found && (entry = readdir(d)) != NULL) {
++        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
++        snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name);
++        if (stat(path, &st) != 0) continue;
++        found = S_ISDIR(st.st_mode) ? tile_has_file(path, depth + 1) : S_ISREG(st.st_mode);
++    }
++    closedir(d);
++    return found;
++}
++
++/* Saves of the game under dir: a "<app id>/remote" folder with a file in it,
++ * which is where Steam emulators keep them. */
++static int tile_has_saves(const char *dir, int depth)
++{
++    char path[PATH_MAX];
++    struct dirent *entry;
++    struct stat st;
++    DIR *d;
++    int found = 0;
++
++    if (depth > 8 || !(d = opendir(dir))) return 0;
++    while (!found && (entry = readdir(d)) != NULL) {
++        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
++        snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name);
++        if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
++        if (!strcmp(entry->d_name, PW_TILE_STEAM_APPID)) {
++            snprintf(path, sizeof(path), "%s/%s/remote", dir, entry->d_name);
++            if (tile_has_file(path, 0)) found = 1;
++            snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name);
++        }
++        if (!found) found = tile_has_saves(path, depth + 1);
++    }
++    closedir(d);
++    return found;
++}
++
++/* *state: 1 swapped now, 2 already the emulator, 0 the game's own kept (it
++ * has saved), -1 no emulator in the app. Returns -1 when a file failed. */
++static int tile_steam_api(const char *app0, const char *dir, const char *prefix, int *state, unsigned *dlc)
++{
++    char src[PATH_MAX], dll[PATH_MAX], path[PATH_MAX], text[4096];
++    struct stat ours, theirs;
++    struct dirent *entry;
++    size_t used;
++    unsigned id;
++    int status = 0;
++    DIR *d;
++
++    *state = -1;
++    snprintf(src, sizeof(src), "%s/pcvr/steam/steam_api64.dll", app0);
++    if (stat(src, &ours) != 0) return 0;
++    char api[PATH_MAX];
++    snprintf(api, sizeof(api), "%s%s%s", dir, PW_TILE_STEAM_DIR[0] ? "/" : "", PW_TILE_STEAM_DIR);
++    snprintf(dll, sizeof(dll), "%s/steam_api64.dll", api);
++    if (stat(dll, &theirs) == 0 && theirs.st_size == ours.st_size) {
++        *state = 2;
++    } else {
++        snprintf(path, sizeof(path), "%s/drive_c/users", prefix);
++        if (tile_has_saves(path, 0)) {
++            *state = 0;
++            return 0;
++        }
++        snprintf(path, sizeof(path), "%s.orig", dll);
++        if (stat(dll, &theirs) == 0 && rename(dll, path) != 0) return -1;
++        if (tile_copy_file(src, dll, 0) < 0) return -1;
++        *state = 1;
++    }
++    snprintf(path, sizeof(path), "%s/steam_settings", api);
++    (void)mkdir(path, 0777);
++    snprintf(path, sizeof(path), "%s/steam_settings/steam_appid.txt", api);
++    if (tile_write_text(path, PW_TILE_STEAM_APPID "\n", 0) < 0) status = -1;
++    snprintf(path, sizeof(path), "%s/steam_settings/configs.main.ini", api);
++    if (tile_write_text(path, "[main::connectivity]\ndisable_lan_only=0\noffline=1\ndisable_networking=1\n", 0) < 0)
++        status = -1;
++    /* The player's own edits stay. */
++    snprintf(text, sizeof(text), "[user::general]\naccount_name=Player\nlanguage=%s\n", tile_steam_language());
++    snprintf(path, sizeof(path), "%s/steam_settings/configs.user.ini", api);
++    if (tile_write_text(path, text, 1) < 0) status = -1;
++    /* DLC: the ones whose files are in the folder (dlc/<prefix><app id>.pak). */
++    used = (size_t)snprintf(text, sizeof(text), "[app::dlcs]\nunlock_all=0\n");
++    snprintf(path, sizeof(path), "%s/dlc", dir);
++    if ((d = opendir(path))) {
++        while ((entry = readdir(d)) != NULL && used + 32 < sizeof(text)) {
++            const size_t p = strlen(PW_TILE_DLC_PREFIX), length = strlen(entry->d_name);
++            char *end;
++
++            if (strncmp(entry->d_name, PW_TILE_DLC_PREFIX, p) != 0 || length < p + 5 ||
++                strcmp(entry->d_name + length - 4, ".pak") != 0) continue;
++            id = (unsigned)strtoul(entry->d_name + p, &end, 10);
++            if (end != entry->d_name + length - 4 || !id) continue;
++            used += (size_t)snprintf(text + used, sizeof(text) - used, "%u=DLC %u\n", id, id);
++            (*dlc)++;
++        }
++        closedir(d);
++    }
++    snprintf(path, sizeof(path), "%s/steam_settings/configs.app.ini", api);
++    if (tile_write_text(path, text, 0) < 0) status = -1;
++    return status;
++}
++#endif
++
++static void tile_setup(void)
++{
++    const char *app0 = NULL;
++    char src[PATH_MAX], dst[PATH_MAX], profile[PATH_MAX], dir[PATH_MAX];
++    struct stat st;
++    unsigned copied = 0, prefix_copied = 0;
++    int status, settings;
++
++    for (size_t i = 0; i < sizeof(runtime_roots) / sizeof(runtime_roots[0]); i++) {
++        snprintf(src, sizeof(src), "%s/pcvr", runtime_roots[i]);
++        if (stat(src, &st) == 0 && S_ISDIR(st.st_mode)) { app0 = runtime_roots[i]; break; }
++    }
++    if (!app0) {
++        PS5LOG_LOG("PW_WINE64 tile setup: no app0/pcvr");
++        return;
++    }
++    (void)mkdir(PW_WINE64_ROOT_DATA, 0777);
++    (void)mkdir(PW_WINE64_ROOT_DATA "/profiles", 0777);
++    (void)mkdir(PW_WINE64_ROOT_DATA "/prefixes", 0777);
++    snprintf(profile, sizeof(profile), PW_WINE64_ROOT_DATA "/profiles/%s.profile", PW_TILE_PROFILE);
++    if (!tile_find_game(profile, dir, sizeof(dir))) {
++        PS5LOG_LOG("PW_WINE64 tile setup: no %s found", PW_TILE_GAME_EXE);
++        tile_notify("Game folder not found. Copy your game folder (with " PW_TILE_GAME_EXE ") to /data/"
++                    PW_TILE_GAME_DIR " or to " PW_TILE_GAME_DIR " on a USB drive, then start this again.");
++        ps5log_close("tile-no-game");
++        _exit(0);
++    }
++    /* Mod files: kept in step with the app; defaults only when missing. */
++    snprintf(src, sizeof(src), "%s/pcvr/game", app0);
++    status = tile_copy_tree(src, dir, 0, &copied);
++    snprintf(src, sizeof(src), "%s/pcvr/game-defaults", app0);
++    if (stat(src, &st) == 0 && tile_copy_tree(src, dir, 1, &copied) != 0) status = -1;
++    if ((settings = tile_apply_settings(app0, dir)) < 0) status = -1;
++    /* The prefix: copied whole on the first run, its runtime files kept in step. */
++    snprintf(dst, sizeof(dst), PW_WINE64_ROOT_DATA "/prefixes/%s", PW_TILE_PROFILE);
++    snprintf(src, sizeof(src), "%s/system.reg", dst);
++    if (stat(src, &st) != 0) {
++        tile_notify("First start: setting up (about a minute).");
++        snprintf(src, sizeof(src), "%s/pcvr/prefix", app0);
++        if (tile_copy_tree(src, dst, 1, &prefix_copied) != 0) status = -1;
++    }
++    snprintf(src, sizeof(src), "%s/pcvr/prefix-update", app0);
++    if (stat(src, &st) == 0 && tile_copy_tree(src, dst, 0, &prefix_copied) != 0) status = -1;
++    snprintf(src, sizeof(src), "%s/pcvr/ps5xr.ini", app0);
++    if (tile_copy_file(src, PW_WINE64_ROOT_DATA "/ps5xr.ini", 1) < 0) status = -1;
++    snprintf(src, sizeof(src), "%s/pcvr/%s.profile", app0, PW_TILE_PROFILE);
++    const int wrote = tile_write_profile(src, profile, dir);
++#ifdef PW_TILE_STEAM_APPID
++    {
++        unsigned dlc = 0;
++        int state;
++
++        if (tile_steam_api(app0, dir, dst, &state, &dlc) != 0) status = -1;
++        PS5LOG_LOG("PW_WINE64 tile steam: state=%d dlc=%u", state, dlc);
++    }
++#endif
++    PS5LOG_LOG("PW_WINE64 tile setup: game=%s copied=%u settings=%d prefix_copied=%u profile=%d status=%d", dir,
++               copied, settings, prefix_copied, wrote, status);
++    if (status != 0 || wrote < 0)
++        tile_notify("Could not copy all of this game's files to the console. Check the free space.");
++}
++#endif
++
+ /* Complete the one-shot helper exchange before loading profiles or starting
+  * Wine. A failed or incomplete request closes this process to Home. */
+ static int open_library(void)
+@@ -651,6 +1175,10 @@ static int open_library(void)
+                mount.helper_errno, mount.data_after, mount.elevated_after, mount.waited_ms,
+                mount.settled_ms, status == 0 ? library_root : "unavailable");
+     if (status != 0) return -1;
++#ifdef PW_TILE_GAME_EXE
++    find_sandbox_app0();
++    tile_setup();
++#endif
+     status = pw_wine_library_load(&library, library_root);
+     catalog_count = 0;
+     for (uint32_t i = 0; i < library.count; i++) {
+@@ -835,6 +1363,7 @@ static void early_fault(int sig, siginfo_t *info, void *opaque)
+         }
+     }
+     pw_diagnostics_emergency(sig, (uintptr_t)(info ? info->si_addr : NULL), rip, segment, offset);
++    vr_title_shutdown("fault");
+     _exit(3);
+ }
+ 
+@@ -960,12 +1489,84 @@ int main(int argc, char **argv)
+                            &log_config, NULL) == 0)
+         ps5log_init(&log_config, PW_TITLE_ID, PW_APP_NAME, now_ns());
+     pw_hid_ps5_preload(hid_log);   /* before the /data grant changes the title's credentials */
++#ifdef PW_VR_TITLE
++    {
++        /* PS VR2's system modules, for the same reason: after the grant a load
++         * fails (PRX_PROCESS_STARTUP_FAILURE, measured in PS5VR). */
++        int hmd2 = sceSysmoduleLoadModule(0x12A), tracker = sceSysmoduleLoadModule(0x12B);
++        PS5LOG_LOG("PW_WINE64 vr preload hmd2=0x%x vrtracker2=0x%x", (unsigned)hmd2, (unsigned)tracker);
++    }
++#endif
++#ifdef PW_VR_SELFTEST
++    {
++        extern int psvr2_selftest(const char *tag, int frames);
++        extern void psvr2_set_dualsense(int use);
++        extern size_t ps5xr_log_tail(char *buf, size_t size);
++        static char tail[16384];
++        size_t n;
++        psvr2_set_dualsense(0);
++#ifdef PW_VR_SELFTEST_PRE
++        PS5LOG_LOG("PW_WINE64 vr selftest pre-grant took=%d", psvr2_selftest("pre-grant", 180));
++        {
++            extern void psvr2_shutdown(void);
++            static char pre[16384];
++            size_t got;
++            FILE *f;
++            psvr2_shutdown();
++            got = ps5xr_log_tail(pre, sizeof(pre));
++            if ((f = fopen("/app0/selftest-pre.txt", "w"))) { fwrite(pre, 1, got, f); fclose(f); }
++        }
++#endif
++        n = ps5xr_log_tail(tail, sizeof(tail));
++        for (char *line = tail, *end; n && line && *line; line = end ? end + 1 : NULL) {
++            if ((end = strchr(line, '\n'))) *end = 0;
++            PS5LOG_LOG("PW_WINE64 ps5xr %s", line);
++        }
++    }
++#endif
+     if (open_library() != 0) {
+         PS5LOG_LOG("PW_WINE64 startup blocked reason=data-helper-incomplete");
+         ps5log_close("data-helper-incomplete");
+         return 1;
+     }
++    find_sandbox_app0();
++#ifdef PW_VR_SELFTEST
++    {
++        extern int psvr2_selftest(const char *tag, int frames);
++        extern void psvr2_shutdown(void);
++        extern size_t ps5xr_log_tail(char *buf, size_t size);
++        static char tail[16384];
++        size_t n;
++#ifdef PW_VR_SELFTEST_AGC
++        {
++            /* As RADV does on its first device (PS5_Mesa radv_ps5_platform.c). */
++            extern int sceSysmoduleLoadModuleInternal(unsigned int, ...);
++            extern int32_t sceAgcInit(void *, uint32_t);
++            int loaded = sceSysmoduleLoadModuleInternal(0x80000094u);
++            int agc = ((int32_t (*)(uint32_t))sceAgcInit)(8);
++            static char line[96];
++            snprintf(line, sizeof(line), "agc module 0x%x init(8) 0x%x\n", (unsigned)loaded, (unsigned)agc);
++            extern void ps5xr_log(const char *format, ...);
++            ps5xr_log("%s", line);
++        }
++#endif
++        PS5LOG_LOG("PW_WINE64 vr selftest post-grant took=%d", psvr2_selftest("post-grant", 180));
++        psvr2_shutdown();
++        n = ps5xr_log_tail(tail, sizeof(tail));
++        {
++            FILE *f = fopen(PW_WINE64_ROOT_DATA "/logs/selftest.txt", "w");
++            if (f) { fwrite(tail, 1, n, f); fclose(f); }
++        }
++    }
++#endif
+     (void)pw_wine_launch_parse(argc, argv, catalog, catalog_count, &launch);
++#ifdef PW_TILE_PROFILE
++    if (launch.mode != PW_WINE_LAUNCH_GAME) {
++        static char *const tile_argv[] = { "eboot.bin", "profile=" PW_TILE_PROFILE, NULL };
++        (void)pw_wine_launch_parse(2, tile_argv, catalog, catalog_count, &launch);
++        PS5LOG_LOG("PW_WINE64 tile profile=%s game=%d", PW_TILE_PROFILE, launch.mode == PW_WINE_LAUNCH_GAME);
++    }
++#endif
+     (void)pw_diagnostics_open(library_root, PW_BUILD_ID,
+                               launch.app ? launch.app->id : "launcher", launch.cycle);
+     PS5LOG_LOG("PW_WINE64 args argc=%d mode=%s profile=%s cycle=%u refused=%u", argc,
+@@ -1150,6 +1751,9 @@ int main(int argc, char **argv)
+                start.segment_count, start.module_start_result, start.adopted != NULL,
+                start.virtual_stats != NULL);
+     install_early_fault_report(&start);
++#ifdef PW_VR_TITLE
++    vr_ntdll = start.descriptor;
++#endif
+     atexit(on_exit_report);
+     if (status == PW_OK) {
+         void (*set_sink)(void (*)(const char *, size_t)) = (void (*)(void (*)(const char *, size_t)))
+@@ -1168,7 +1772,14 @@ int main(int argc, char **argv)
+             rumble = (int (*)(uint32_t *, uint32_t *))
+                 (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_rumble");
+         }
++#ifdef PW_VR_TITLE
++        /* No spinner of the title's own: its sceAgcInit before PS VR2's
++         * reprojection left the headset never taking a frame (Hmd2 queue full
++         * from the 8th), and the game's Vulkan window takes the TV anyway. */
++        video_status = PW_ERR_STATE;
++#else
+         video_status = pw_videoout_ps5_open(&video);
++#endif
+         pad_status = pw_pad_ps5_platform_ops(&pad_ops);
+         if (pad_status == PW_OK)
+             pad_status = pw_pad_ps5_open(&pad, &pad_ops, pad_open_map,
+@@ -1205,10 +1816,20 @@ int main(int argc, char **argv)
+             void (*set_audio)(PwWineAudioSink, void *) = (void (*)(PwWineAudioSink, void *))
+                 (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_set_audio_sink");
+             int audio_status = set_audio ? pw_audio_ps5_platform_ops(&audio_ops) : PW_ERR_NOT_FOUND;
++#ifdef PW_VR_TITLE
++            /* In VR mode the system plays a main port on the TV as well as in
++             * the headset (outputs 0xc1), and the player's voice port in the
++             * headset only (0xc0, checked by ear): a VR title's sound goes there. */
++            int32_t player = -1;
++            if (sceUserServiceGetForegroundUser(&player) == 0 && player >= 0) {
++                pw_audio_ps5_user = player;
++                pw_audio_ps5_type = 2;
++            }
++#endif
+             if (audio_status == PW_OK) audio_status = pw_audio_ps5_open_port(&audio_ops, &audio_port);
+             if (audio_status == PW_OK) set_audio(wine_audio, NULL);
+-            PS5LOG_LOG("PW_WINE64 audio sink=%d port=%d status=%s", set_audio != NULL, audio_port,
+-                       pw_result_name(audio_status));
++            PS5LOG_LOG("PW_WINE64 audio sink=%d port=%#x user=%d status=%s", set_audio != NULL, audio_port,
++                       pw_audio_ps5_user, pw_result_name(audio_status));
+         }
+         /* The game starts in its profile's working directory. A title
+          * cannot chdir, so ntdll keeps a logical one (wine/ps5/pw_wine_cwd.h),
+@@ -1398,6 +2019,15 @@ int main(int argc, char **argv)
+             restart_title(NULL, launch.cycle + 1u, "close-timeout");
+             break;
+         }
++        if (tick % 60 == 0 && audio_port >= 0) {
++            /* Where the audio goes (headset, TV): logged when it changes. */
++            static unsigned last_output = ~0u;
++            unsigned output = 0, reroutes = 0;
++            if (pw_audio_ps5_port_state(audio_port, &output, &reroutes) == PW_OK && output != last_output) {
++                PS5LOG_LOG("PW_WINE64 audio outputs=%#x reroutes=%u", output, reroutes);
++                last_output = output;
++            }
++        }
+         if (tick % 60 == 0) {
+             uint64_t v[16] = { 0 };
+ 
+@@ -1465,6 +2095,7 @@ int main(int argc, char **argv)
+         }
+     }
+     PS5LOG_LOG("PW_WINE64 done status=%d stage=%d", status, start.stage);
++    vr_title_shutdown("done");
+     if (status != PW_OK) restart_title(NULL, launch.cycle + 1u, "start-failed");
+     pw_diagnostics_close(status == PW_OK ? "wine64-restart-failed" : "wine64-start-failed");
+     _exit(1);
