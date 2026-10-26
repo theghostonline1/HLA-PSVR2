@@ -946,7 +946,8 @@ void psvr2_haptic(int side, float amplitude, float seconds)
 }
 
 /* -- adaptive triggers ----------------------------------------------------------- */
-/* libScePad's trigger effect for the Sense controllers (13.60: export 0xa730):
+/* libScePad's trigger effect for the Sense controllers (13.60: export 0xa730,
+ * 12.40: 0x84c0):
  * the two controllers' handles and the effects, laid out as the DualSense's
  * scePadSetTriggerEffect takes them. The function is looked up in the loaded
  * libScePad; without it there are no trigger effects. */
@@ -975,9 +976,13 @@ static int bind_trigger_effects(void)
     size_t n = 0;
     if (sceKernelGetModuleList(handles, 256, &n) != 0)
         return -1;
-    /* By name, or else at its 13.60 offset once a string of 13.60's libScePad
-     * is where it should be (its code is execute-only: never read it). */
-    static const export_anchor_t anchor = {0x1f650, "scePadCtrlpSyncInit Error : cannot open [%08x]"};
+    /* By name, or else at its 13.60 or 12.40 offset once a string of that
+     * firmware's libScePad is where it should be (its code is execute-only:
+     * never read it). 12.40's read-only data has no longer string to use. */
+    static const struct { export_anchor_t anchor; uint32_t offset; } known[] = {
+        {{0x1f650, "scePadCtrlpSyncInit Error : cannot open [%08x]"}, 0xa730}, /* 13.60 */
+        {{0x1b630, "/dev/ctrlp_sync"}, 0x84c0},                                /* 12.40 */
+    };
     int found = 0, rc = -1;
     uintptr_t base = 0;
     for (size_t i = 0; i < n && !found; i++) {
@@ -990,9 +995,9 @@ static int bind_trigger_effects(void)
         rc = sceKernelDlsym(handles[i], "scePadVrControllerSetTriggerEffects", (void **)&set_vr_trigger_effects);
         if (rc || !set_vr_trigger_effects) {
             set_vr_trigger_effects = NULL;
-            base = module_base(handles[i], "libScePad.sprx", &anchor);
-            if (base)
-                set_vr_trigger_effects = (void *)(base + 0xa730);
+            for (size_t k = 0; !base && k < COUNT(known); k++)
+                if ((base = module_base(handles[i], "libScePad.sprx", &known[k].anchor)))
+                    set_vr_trigger_effects = (void *)(base + known[k].offset);
         }
     }
     XRLOG("psvr2: Sense trigger effects %s (libScePad %s, dlsym 0x%08x, base %p)",
