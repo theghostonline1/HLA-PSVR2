@@ -39,10 +39,17 @@ objects+=("$obj/desc.o")
 for library in libm libpthread libunwind; do
     [ -f "$out/ps5lib/$library.a" ] || "$sdk/bin/llvm-ar" rcs "$out/ps5lib/$library.a"
 done
+# Only libkernel.so for the kernel: the SDK's stand-ins (libkernel_stub_weak.so is
+# libkernel_web.sprx) and libkernel_sys/_web define the same symbols, and lld
+# binds each import to whichever the glob happens to list first.
+sdk_libs=()
+for library in "$sdk"/target/lib/*.so; do
+    case ${library##*/} in *_stub_weak.so|libkernel_sys.so|libkernel_web.so) ;; *) sdk_libs+=("$library") ;; esac
+done
 "$sdk/bin/prospero-lld" --shared -Bsymbolic -T "$pie" -T "$pw/wine/ps5/prx_eh_frame.ld" --eh-frame-hdr \
     -soname wineopenxr.prx -z defs --warn-unresolved-symbols -L"$out/ps5lib" \
     -o "$out/wineopenxr.shared.elf" "${objects[@]}" "$sdk/target/lib/libunwind.a" \
-    --as-needed "$sdk"/target/lib/*.so 2> "$out/link.log" || { cat "$out/link.log"; exit 1; }
+    --as-needed "${sdk_libs[@]}" 2> "$out/link.log" || { cat "$out/link.log"; exit 1; }
 grep -i "undefined" "$out/link.log" | sed 's/^/  /' | head -40 || true
 "$tool" link --module --in "$out/wineopenxr.shared.elf" --out "$out/wineopenxr.elf" \
     --stub-dir "$sdk/target/lib" --module-sdk 0x02000009 --companion-sdk 0x08050001 --file-name wineopenxr.prx

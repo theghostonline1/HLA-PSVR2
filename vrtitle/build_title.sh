@@ -59,9 +59,18 @@ objects+=("$build/ps5log.o" "$build/ps5log_ps5_net.o" ${PW_EXTRA_OBJECTS:-})
 "$sdk/bin/prospero-lld" --shared -soname libSceAgcDriver.prx \
     -o "$build/import-stubs/libSceAgcDriver.so" "$build/agc-driver-import.o"
 
+# lld binds each import to the first library that defines it, and the SDK's
+# libkernel_stub_weak.so (soname libkernel_web.sprx), libkernel_sys.so and
+# libkernel_web.so define what libkernel.so does. A glob that sorts them first
+# (Homebrew bash 5.3 does) gives a title that crashes at its first kernel call
+# on FW 12.40, so they are left out.
+sdk_libs=()
+for library in "$sdk"/target/lib/*.so; do
+    case ${library##*/} in *_stub_weak.so|libkernel_sys.so|libkernel_web.so) ;; *) sdk_libs+=("$library") ;; esac
+done
 "$sdk/bin/prospero-lld" -T "$layout" --eh-frame-hdr -e _start \
     -o "$build/llvm-pie.elf" "$build/app_crt.o" "${objects[@]}" \
-    --as-needed "$sdk"/target/lib/*.so "$build/import-stubs/libSceAgc.so" \
+    --as-needed "${sdk_libs[@]}" "$build/import-stubs/libSceAgc.so" \
     "$build/import-stubs/libSceAgcDriver.so"
 "$tool" link --in "$build/llvm-pie.elf" --out "$build/eboot.elf" \
     --stub-dir "$sdk/target/lib" --module-sdk 0x02000009 \
