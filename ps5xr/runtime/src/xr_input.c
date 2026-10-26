@@ -322,6 +322,16 @@ static src_val eval_source(const ps5xr_session *s, XrPath binding)
         v.type = !strcmp(id, "haptic") ? SRC_HAPTIC : SRC_NONE;
         return v;
     }
+    /* A path without a component means the identifier's default one (OpenXR
+     * 1.0, 6.3.2): value for an analog trigger or grip, click for a button.
+     * REFramework binds ".../input/trigger" and ".../input/squeeze" bare. */
+    if (!comp[0]) {
+        if (!strcmp(id, "trigger") || !strcmp(id, "squeeze"))
+            snprintf(comp, sizeof comp, "value");
+        else if (!strcmp(id, "a") || !strcmp(id, "b") || !strcmp(id, "x") || !strcmp(id, "y") ||
+                 !strcmp(id, "menu") || !strcmp(id, "system") || !strcmp(id, "select"))
+            snprintf(comp, sizeof comp, "click");
+    }
     const psvr2_controller *c = &s->ctl[v.hand];
     const uint32_t b = c->buttons;
     const float mag = sqrtf(c->stick[0] * c->stick[0] + c->stick[1] * c->stick[1]);

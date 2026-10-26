@@ -782,6 +782,48 @@ static void dualsense_hand(int side, uint64_t time_us, psvr2_controller *c)
     c->grip = (o2 & PSVR2_BTN_GRIP) ? 1.0f : 0.0f;
 }
 
+/* How fast a Sense controller moves and turns, from one tracked pose to the next (as Astro Bot
+ * VR2 does for the head). VrTracker2's own fields after the pose aren't known for sure: in the PS4
+ * tracker's order (velocity, acceleration, angular velocity, ...) +0x90 would be acceleration.
+ * Games throw with this (Half-Life: Alyx). Tracker space, per second; under pad_lock. */
+static struct {
+    float pos[3], rot[4], v[3], w[3];
+    uint64_t t;
+    int ok;
+} vel_state[2];
+
+static void pose_velocity(int side, uint64_t t, psvr2_controller *c)
+{
+    typeof(vel_state[0]) *s = &vel_state[side];
+    if (s->ok) {
+        const int64_t d = (int64_t)(t - s->t);
+        if (d < 2000)
+            goto out; /* the same moment again, or an earlier one: keep the last estimate */
+        const float dt = (float)d * 1e-6f;
+        if (dt > 0.1f) {
+            memset(s->v, 0, sizeof s->v);
+            memset(s->w, 0, sizeof s->w);
+        } else {
+            /* the turn over dt: q_now q_prev* = (sin(a/2) n, cos(a/2)); small angles */
+            const float conj[4] = {-s->rot[0], -s->rot[1], -s->rot[2], s->rot[3]};
+            float dq[4];
+            qmul(c->pose.quat, conj, dq);
+            const float sgn = dq[3] < 0 ? -1.0f : 1.0f;
+            for (int i = 0; i < 3; i++) {
+                s->v[i] += ((c->pose.pos[i] - s->pos[i]) / dt - s->v[i]) * 0.5f;
+                s->w[i] += (2.0f * sgn * dq[i] / dt - s->w[i]) * 0.5f;
+            }
+        }
+    }
+    memcpy(s->pos, c->pose.pos, sizeof s->pos);
+    memcpy(s->rot, c->pose.quat, sizeof s->rot);
+    s->t = t;
+    s->ok = 1;
+out:
+    memcpy(c->lin_vel, s->v, sizeof c->lin_vel);
+    memcpy(c->ang_vel, s->w, sizeof c->ang_vel);
+}
+
 void psvr2_get_controller(int side, uint64_t time_us, psvr2_controller *c)
 {
     memset(c, 0, sizeof *c);
@@ -803,10 +845,9 @@ void psvr2_get_controller(int side, uint64_t time_us, psvr2_controller *c)
             if (tracker_get(P.sense[side], time_us, res, sizeof res) == 0 && *(uint32_t *)(res + 4)) {
                 memcpy(c->pose.pos, res + 0x60, 12);
                 memcpy(c->pose.quat, res + 0x70, 16);
-                memcpy(c->lin_vel, res + 0x80, 12);
-                memcpy(c->ang_vel, res + 0x90, 12);
                 qnorm(c->pose.quat);
                 c->tracked = 1;
+                pose_velocity(side, time_us, c);
             }
             static uint64_t next_log[2];
             const uint64_t now = psvr2_now_us();

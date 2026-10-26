@@ -62,7 +62,7 @@ index deed9ca..552a1d1 100644
  
  #endif
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index 65a2111..eb9fcb3 100644
+index 65a2111..a682df9 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
 @@ -56,7 +56,9 @@
@@ -171,7 +171,7 @@ index 65a2111..eb9fcb3 100644
      if (!pw_wine_launch_argv(app, cycle, storage, sizeof(storage), next, PW_WINE_LAUNCH_ARGS)) {
          PS5LOG_LOG("PW_WINE64 restart refused: arguments do not fit");
          return;
-@@ -636,6 +691,475 @@ static void on_exit_report(void)
+@@ -636,6 +691,506 @@ static void on_exit_report(void)
  
  /* ---- library ------------------------------------------------------------ */
  
@@ -181,6 +181,7 @@ index 65a2111..eb9fcb3 100644
 + * mod files beside the game, make the prefix on the first run, and write the
 + * profile for the folder found. */
 +#include <dirent.h>
++#include <errno.h>
 +#include <limits.h>
 +#include <fcntl.h>
 +#include <sys/time.h>
@@ -200,6 +201,20 @@ index 65a2111..eb9fcb3 100644
 +}
 +
 +/* 1 copied, 0 already there, -1 failed. */
++/* The first write that failed during setup, so the notice can say why. */
++static int tile_fail_errno;
++static char tile_fail_path[PATH_MAX];
++
++static int tile_failed(const char *path)
++{
++    if (!tile_fail_errno) {
++        tile_fail_errno = errno ? errno : EIO;
++        snprintf(tile_fail_path, sizeof(tile_fail_path), "%s", path);
++        PS5LOG_LOG("PW_WINE64 tile setup: writing %s failed: %s", path, strerror(tile_fail_errno));
++    }
++    return -1;
++}
++
 +static int tile_copy_file(const char *src, const char *dst, int only_missing)
 +{
 +    static char buffer[1 << 20];
@@ -217,13 +232,14 @@ index 65a2111..eb9fcb3 100644
 +    if ((in = open(src, O_RDONLY)) < 0) return -1;
 +    if ((out = open(part, O_WRONLY | O_CREAT | O_TRUNC, 0777)) < 0) {
 +        close(in);
-+        return -1;
++        return tile_failed(part);
 +    }
 +    while (ok && (n = read(in, buffer, sizeof(buffer))) > 0)
 +        ok = write(out, buffer, (size_t)n) == n;
 +    close(in);
 +    if (close(out) != 0 || n < 0) ok = 0;
 +    if (!ok || rename(part, dst) != 0) {
++        tile_failed(ok ? dst : part);
 +        unlink(part);
 +        return -1;
 +    }
@@ -348,9 +364,9 @@ index 65a2111..eb9fcb3 100644
 +        old[length] = 0;
 +        if (length == used && !memcmp(old, out, used)) return 0;
 +    }
-+    if (!(f = fopen(path, "w"))) return -1;
++    if (!(f = fopen(path, "w"))) return tile_failed(path);
 +    length = fwrite(out, 1, used, f);
-+    if (fclose(f) != 0 || length != used) return -1;
++    if (fclose(f) != 0 || length != used) return tile_failed(path);
 +    return 1;
 +}
 +
@@ -447,9 +463,9 @@ index 65a2111..eb9fcb3 100644
 +        fclose(f);
 +        if (only_missing || (n == length && !memcmp(old, text, length))) return 0;
 +    }
-+    if (!(f = fopen(path, "w"))) return -1;
++    if (!(f = fopen(path, "w"))) return tile_failed(path);
 +    n = fwrite(text, 1, length, f);
-+    if (fclose(f) != 0 || n != length) return -1;
++    if (fclose(f) != 0 || n != length) return tile_failed(path);
 +    return 1;
 +}
 +
@@ -543,7 +559,7 @@ index 65a2111..eb9fcb3 100644
 +            return 0;
 +        }
 +        snprintf(path, sizeof(path), "%s.orig", dll);
-+        if (stat(dll, &theirs) == 0 && rename(dll, path) != 0) return -1;
++        if (stat(dll, &theirs) == 0 && rename(dll, path) != 0) return tile_failed(dll);
 +        if (tile_copy_file(src, dll, 0) < 0) return -1;
 +        *state = 1;
 +    }
@@ -639,15 +655,30 @@ index 65a2111..eb9fcb3 100644
 +#endif
 +    PS5LOG_LOG("PW_WINE64 tile setup: game=%s copied=%u settings=%d prefix_copied=%u profile=%d status=%d", dir,
 +               copied, settings, prefix_copied, wrote, status);
-+    if (status != 0 || wrote < 0)
-+        tile_notify("Could not copy all of this game's files to the console. Check the free space.");
++    if (status != 0 || wrote < 0) {
++        char text[PATH_MAX + 200];
++        const int e = tile_fail_errno;
++
++        if (e == ENOSPC || e == EDQUOT)
++            snprintf(text, sizeof(text), "Not enough free space to set up this game. Free some space, then start "
++                     "this again.");
++        else if (e == EACCES || e == EPERM || e == EROFS)
++            /* Files copied over FTP are often read-only for apps. */
++            snprintf(text, sizeof(text), "Can't write to %s. Set the game folder's permissions to 777 (everything "
++                     "inside it too), then start this again.", tile_fail_path);
++        else
++            snprintf(text, sizeof(text), "Could not set up all of this game's files (%s%s%s). Check the free space "
++                     "and the game folder's permissions.", e ? strerror(e) : "unknown error", e ? ": " : "",
++                     e ? tile_fail_path : "");
++        tile_notify(text);
++    }
 +}
 +#endif
 +
  /* Complete the one-shot helper exchange before loading profiles or starting
   * Wine. A failed or incomplete request closes this process to Home. */
  static int open_library(void)
-@@ -651,6 +1175,10 @@ static int open_library(void)
+@@ -651,6 +1206,10 @@ static int open_library(void)
                 mount.helper_errno, mount.data_after, mount.elevated_after, mount.waited_ms,
                 mount.settled_ms, status == 0 ? library_root : "unavailable");
      if (status != 0) return -1;
@@ -658,7 +689,7 @@ index 65a2111..eb9fcb3 100644
      status = pw_wine_library_load(&library, library_root);
      catalog_count = 0;
      for (uint32_t i = 0; i < library.count; i++) {
-@@ -835,6 +1363,7 @@ static void early_fault(int sig, siginfo_t *info, void *opaque)
+@@ -835,6 +1394,7 @@ static void early_fault(int sig, siginfo_t *info, void *opaque)
          }
      }
      pw_diagnostics_emergency(sig, (uintptr_t)(info ? info->si_addr : NULL), rip, segment, offset);
@@ -666,7 +697,7 @@ index 65a2111..eb9fcb3 100644
      _exit(3);
  }
  
-@@ -960,12 +1489,84 @@ int main(int argc, char **argv)
+@@ -960,12 +1520,84 @@ int main(int argc, char **argv)
                             &log_config, NULL) == 0)
          ps5log_init(&log_config, PW_TITLE_ID, PW_APP_NAME, now_ns());
      pw_hid_ps5_preload(hid_log);   /* before the /data grant changes the title's credentials */
@@ -751,7 +782,7 @@ index 65a2111..eb9fcb3 100644
      (void)pw_diagnostics_open(library_root, PW_BUILD_ID,
                                launch.app ? launch.app->id : "launcher", launch.cycle);
      PS5LOG_LOG("PW_WINE64 args argc=%d mode=%s profile=%s cycle=%u refused=%u", argc,
-@@ -1150,6 +1751,9 @@ int main(int argc, char **argv)
+@@ -1150,6 +1782,9 @@ int main(int argc, char **argv)
                 start.segment_count, start.module_start_result, start.adopted != NULL,
                 start.virtual_stats != NULL);
      install_early_fault_report(&start);
@@ -761,7 +792,7 @@ index 65a2111..eb9fcb3 100644
      atexit(on_exit_report);
      if (status == PW_OK) {
          void (*set_sink)(void (*)(const char *, size_t)) = (void (*)(void (*)(const char *, size_t)))
-@@ -1168,7 +1772,14 @@ int main(int argc, char **argv)
+@@ -1168,7 +1803,14 @@ int main(int argc, char **argv)
              rumble = (int (*)(uint32_t *, uint32_t *))
                  (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_rumble");
          }
@@ -776,7 +807,7 @@ index 65a2111..eb9fcb3 100644
          pad_status = pw_pad_ps5_platform_ops(&pad_ops);
          if (pad_status == PW_OK)
              pad_status = pw_pad_ps5_open(&pad, &pad_ops, pad_open_map,
-@@ -1205,10 +1816,20 @@ int main(int argc, char **argv)
+@@ -1205,10 +1847,20 @@ int main(int argc, char **argv)
              void (*set_audio)(PwWineAudioSink, void *) = (void (*)(PwWineAudioSink, void *))
                  (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_set_audio_sink");
              int audio_status = set_audio ? pw_audio_ps5_platform_ops(&audio_ops) : PW_ERR_NOT_FOUND;
@@ -799,7 +830,7 @@ index 65a2111..eb9fcb3 100644
          }
          /* The game starts in its profile's working directory. A title
           * cannot chdir, so ntdll keeps a logical one (wine/ps5/pw_wine_cwd.h),
-@@ -1398,6 +2019,15 @@ int main(int argc, char **argv)
+@@ -1398,6 +2050,15 @@ int main(int argc, char **argv)
              restart_title(NULL, launch.cycle + 1u, "close-timeout");
              break;
          }
@@ -815,7 +846,7 @@ index 65a2111..eb9fcb3 100644
          if (tick % 60 == 0) {
              uint64_t v[16] = { 0 };
  
-@@ -1465,6 +2095,7 @@ int main(int argc, char **argv)
+@@ -1465,6 +2126,7 @@ int main(int argc, char **argv)
          }
      }
      PS5LOG_LOG("PW_WINE64 done status=%d stage=%d", status, start.stage);
