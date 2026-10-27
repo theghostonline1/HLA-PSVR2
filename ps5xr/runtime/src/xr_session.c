@@ -101,8 +101,9 @@ void sess_recenter(ps5xr_session *s, bool notify)
           (double)s->local.q[3]);
     if (!notify)
         return;
-    XrReferenceSpaceType types[2] = {XR_REFERENCE_SPACE_TYPE_LOCAL, XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR_EXT};
-    for (int i = 0; i < (s->inst->ext.local_floor ? 2 : 1); i++) {
+    XrReferenceSpaceType types[3] = {XR_REFERENCE_SPACE_TYPE_LOCAL, XR_REFERENCE_SPACE_TYPE_STAGE,
+                                     XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR_EXT};
+    for (int i = 0; i < (s->inst->ext.local_floor ? 3 : 2); i++) {
         XrEventDataReferenceSpaceChangePending e = {XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING};
         e.session = (XrSession)s;
         e.referenceSpaceType = types[i];
@@ -160,7 +161,10 @@ xpose sess_ref_origin(ps5xr_session *s, XrReferenceSpaceType type, XrTime time)
     }
     case XR_REFERENCE_SPACE_TYPE_STAGE:
     default: {
-        xpose st = xp_identity();
+        /* PS VR2 has no play area here, so the stage sits on the floor under LOCAL: games that
+         * stand in STAGE (Half-Life: Alyx through OpenComposite) start centred and follow the
+         * recentre too. It used to be the tracker's own origin, often a metre or more away. */
+        xpose st = s->local_set ? s->local : xp_identity();
         st.p[1] = s->floor_y;
         return st;
     }

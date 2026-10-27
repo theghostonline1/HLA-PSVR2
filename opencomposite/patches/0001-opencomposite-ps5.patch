@@ -795,7 +795,7 @@ index 5f06605..1a6eeae 100644
  #define APISTR(str) (CHAR_CONV.to_bytes(str))
  #endif
 diff --git a/OpenOVR/Reimpl/BaseInput.cpp b/OpenOVR/Reimpl/BaseInput.cpp
-index 1091a21..288e794 100644
+index 1091a21..1b3fd8f 100644
 --- a/OpenOVR/Reimpl/BaseInput.cpp
 +++ b/OpenOVR/Reimpl/BaseInput.cpp
 @@ -78,7 +78,7 @@ static bool ReadJson(const std::wstring& path, Json::Value& result)
@@ -807,6 +807,88 @@ index 1091a21..288e794 100644
  	if (in) {
  		std::stringstream contents;
  		contents << in.rdbuf();
+@@ -827,7 +827,10 @@ void BaseInput::LoadBindingsSet(const InteractionProfile& profile, const std::st
+ 				}
+ 
+ 				if (srcJson["mode"].asString() == "dpad") {
+-					LoadDpadAction(profile, importBasePath, inputName, srcJson["parameters"]["sub_mode"].asString(), action, bindings, isKnuckles);
++					float deadzone = DpadBindingInfo::dpadDeadzoneRadius;
++					if (srcJson["parameters"].isMember("deadzone_pct"))
++						deadzone = std::stof(srcJson["parameters"]["deadzone_pct"].asString()) / 100.f;
++					LoadDpadAction(profile, importBasePath, inputName, srcJson["parameters"]["sub_mode"].asString(), action, bindings, isKnuckles, deadzone);
+ 					continue;
+ 				}
+ 
+@@ -1034,7 +1037,7 @@ void BaseInput::LoadBindingsSet(const InteractionProfile& profile, const std::st
+ 	OOVR_FAILED_XR_ABORT(xrSuggestInteractionProfileBindings(xr_instance, &suggestedBindings));
+ }
+ 
+-void BaseInput::LoadDpadAction(const InteractionProfile& profile, const std::string& importBasePath, const std::string& inputName, const std::string& subMode, Action* action, std::vector<XrActionSuggestedBinding>& bindings, bool isKnuckles)
++void BaseInput::LoadDpadAction(const InteractionProfile& profile, const std::string& importBasePath, const std::string& inputName, const std::string& subMode, Action* action, std::vector<XrActionSuggestedBinding>& bindings, bool isKnuckles, float deadzone)
+ {
+ 	// special case for dpad: we need to create additional inputs and read them ourselves
+ 	// verify that we actually have an input that can be used as an dpad for this profile
+@@ -1052,6 +1055,7 @@ void BaseInput::LoadDpadAction(const InteractionProfile& profile, const std::str
+ 	}
+ 	DpadBindingInfo dpad_info;
+ 	dpad_info.direction = dir_iter->second;
++	dpad_info.deadzone = deadzone;
+ 
+ 	if (subMode != "touch" && subMode != "click") {
+ 		OOVR_LOGF("WARNING: Unknown dpad sub mode %s given, skipping binding", subMode.c_str());
+@@ -1509,23 +1513,23 @@ XrResult BaseInput::getBooleanOrDpadData(const InteractionProfile* profile, Acti
+ 			bool within_bounds = false;
+ 			switch (dpad_info.direction) {
+ 			case DpadBindingInfo::Direction::CENTER: {
+-				within_bounds = (radius <= DpadBindingInfo::dpadDeadzoneRadius);
++				within_bounds = (radius <= dpad_info.deadzone);
+ 				break;
+ 			}
+ 			case DpadBindingInfo::Direction::NORTH: {
+-				within_bounds = (radius > DpadBindingInfo::dpadDeadzoneRadius) && (angle > DpadBindingInfo::angle45deg && angle <= DpadBindingInfo::angle135deg);
++				within_bounds = (radius > dpad_info.deadzone) && (angle > DpadBindingInfo::angle45deg && angle <= DpadBindingInfo::angle135deg);
+ 				break;
+ 			}
+ 			case DpadBindingInfo::Direction::WEST: {
+-				within_bounds = (radius > DpadBindingInfo::dpadDeadzoneRadius) && (angle > DpadBindingInfo::angle135deg || angle <= -DpadBindingInfo::angle135deg);
++				within_bounds = (radius > dpad_info.deadzone) && (angle > DpadBindingInfo::angle135deg || angle <= -DpadBindingInfo::angle135deg);
+ 				break;
+ 			}
+ 			case DpadBindingInfo::Direction::SOUTH: {
+-				within_bounds = (radius > DpadBindingInfo::dpadDeadzoneRadius) && (angle > -DpadBindingInfo::angle135deg && angle <= -DpadBindingInfo::angle45deg);
++				within_bounds = (radius > dpad_info.deadzone) && (angle > -DpadBindingInfo::angle135deg && angle <= -DpadBindingInfo::angle45deg);
+ 				break;
+ 			}
+ 			case DpadBindingInfo::Direction::EAST: {
+-				within_bounds = (radius > DpadBindingInfo::dpadDeadzoneRadius) && (angle > -DpadBindingInfo::angle45deg && angle <= DpadBindingInfo::angle45deg);
++				within_bounds = (radius > dpad_info.deadzone) && (angle > -DpadBindingInfo::angle45deg && angle <= DpadBindingInfo::angle45deg);
+ 				break;
+ 			}
+ 			}
+diff --git a/OpenOVR/Reimpl/BaseInput.h b/OpenOVR/Reimpl/BaseInput.h
+index 09286c4..0715a2b 100644
+--- a/OpenOVR/Reimpl/BaseInput.h
++++ b/OpenOVR/Reimpl/BaseInput.h
+@@ -539,6 +539,10 @@ private:
+ 		// The direction for this binding.
+ 		Direction direction = Direction::NORTH;
+ 
++		// The binding's own deadzone (its deadzone_pct), else dpadDeadzoneRadius. Half-Life: Alyx turns
++		// with a 75% dpad on the stick: at 0.5 a thumb passing over a loose stick to a face button turned.
++		float deadzone = dpadDeadzoneRadius;
++
+ 		// Is a click required for this binding
+ 		// false implies that a touch is required instead
+ 		bool click = false;
+@@ -811,7 +815,7 @@ private:
+ 
+ 	void LoadBindingsSet(const InteractionProfile& profile, const std::string& bindingsPath);
+ 
+-	void LoadDpadAction(const InteractionProfile& profile, const std::string& importBasePath, const std::string& inputName, const std::string& subMode, Action* action, std::vector<XrActionSuggestedBinding>& bindings, bool isKnuckles);
++	void LoadDpadAction(const InteractionProfile& profile, const std::string& importBasePath, const std::string& inputName, const std::string& subMode, Action* action, std::vector<XrActionSuggestedBinding>& bindings, bool isKnuckles, float deadzone);
+ 	void LoadDClickAction(const InteractionProfile& profile, const std::string& importBasePath, Action* action, std::vector<XrActionSuggestedBinding>& bindings);
+ 
+ 	void CreateLegacyActions();
 diff --git a/OpenOVR/logging.cpp b/OpenOVR/logging.cpp
 index 11b88c5..8c823f7 100644
 --- a/OpenOVR/logging.cpp
