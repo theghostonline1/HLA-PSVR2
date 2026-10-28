@@ -62,7 +62,7 @@ index deed9ca..552a1d1 100644
  
  #endif
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index 65a2111..a682df9 100644
+index 65a2111..9cb56a3 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
 @@ -56,7 +56,9 @@
@@ -807,16 +807,28 @@ index 65a2111..a682df9 100644
          pad_status = pw_pad_ps5_platform_ops(&pad_ops);
          if (pad_status == PW_OK)
              pad_status = pw_pad_ps5_open(&pad, &pad_ops, pad_open_map,
-@@ -1205,10 +1847,20 @@ int main(int argc, char **argv)
+@@ -1205,10 +1847,32 @@ int main(int argc, char **argv)
              void (*set_audio)(PwWineAudioSink, void *) = (void (*)(PwWineAudioSink, void *))
                  (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_set_audio_sink");
              int audio_status = set_audio ? pw_audio_ps5_platform_ops(&audio_ops) : PW_ERR_NOT_FOUND;
 +#ifdef PW_VR_TITLE
 +            /* In VR mode the system plays a main port on the TV as well as in
 +             * the headset (outputs 0xc1), and the player's voice port in the
-+             * headset only (0xc0, checked by ear): a VR title's sound goes there. */
++             * headset only (0xc0, checked by ear): a VR title's sound goes there.
++             * With nothing plugged into the headset the system plays the voice
++             * port on the DualSense, so [debug] env = PW_VR_AUDIO=tv keeps the
++             * main port (TV and headset). */
++            int vr_audio_tv = 0;
++            if (game) {
++                PwGameEnv vr_env[PW_GAME_DEBUG_ENV_MAX];
++                size_t vr_env_count = pw_game_debug_env(game, vr_env);
++                for (size_t i = 0; i < vr_env_count; i++)
++                    if (!strcmp(vr_env[i].name, "PW_VR_AUDIO") && !strcmp(vr_env[i].value, "tv")) vr_audio_tv = 1;
++            }
 +            int32_t player = -1;
-+            if (sceUserServiceGetForegroundUser(&player) == 0 && player >= 0) {
++            if (vr_audio_tv) {
++                PS5LOG_LOG("PW_WINE64 audio: TV and headset (PW_VR_AUDIO=tv)");
++            } else if (sceUserServiceGetForegroundUser(&player) == 0 && player >= 0) {
 +                pw_audio_ps5_user = player;
 +                pw_audio_ps5_type = 2;
 +            }
@@ -830,7 +842,7 @@ index 65a2111..a682df9 100644
          }
          /* The game starts in its profile's working directory. A title
           * cannot chdir, so ntdll keeps a logical one (wine/ps5/pw_wine_cwd.h),
-@@ -1398,6 +2050,15 @@ int main(int argc, char **argv)
+@@ -1398,6 +2062,15 @@ int main(int argc, char **argv)
              restart_title(NULL, launch.cycle + 1u, "close-timeout");
              break;
          }
@@ -846,7 +858,7 @@ index 65a2111..a682df9 100644
          if (tick % 60 == 0) {
              uint64_t v[16] = { 0 };
  
-@@ -1465,6 +2126,7 @@ int main(int argc, char **argv)
+@@ -1465,6 +2138,7 @@ int main(int argc, char **argv)
          }
      }
      PS5LOG_LOG("PW_WINE64 done status=%d stage=%d", status, start.stage);
