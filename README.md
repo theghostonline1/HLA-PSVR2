@@ -34,6 +34,8 @@ Known limits:
 - Adaptive triggers are off. There is an experimental gun trigger for the
   hand that holds a weapon (`trigger_effects = on` in `ps5xr.ini`); I haven't
   been able to test it yet.
+- The newest Steam update of the game doesn't start yet (black screen). In
+  Steam, pick the previous version under the game's Properties > Betas.
 - Firmware 13.60 only (tested)
 
 ## Requirements

@@ -795,7 +795,7 @@ index 5f06605..1a6eeae 100644
  #define APISTR(str) (CHAR_CONV.to_bytes(str))
  #endif
 diff --git a/OpenOVR/Reimpl/BaseInput.cpp b/OpenOVR/Reimpl/BaseInput.cpp
-index 1091a21..1b3fd8f 100644
+index 1091a21..cdfe944 100644
 --- a/OpenOVR/Reimpl/BaseInput.cpp
 +++ b/OpenOVR/Reimpl/BaseInput.cpp
 @@ -78,7 +78,7 @@ static bool ReadJson(const std::wstring& path, Json::Value& result)
@@ -865,6 +865,19 @@ index 1091a21..1b3fd8f 100644
  				break;
  			}
  			}
+@@ -2673,7 +2677,11 @@ bool BaseInput::GetLegacyControllerState(vr::TrackedDeviceIndex_t controllerDevi
+ 	// Read the buttons
+ 
+ 	bindButton(ctrl.system, XR_NULL_HANDLE, vr::k_EButton_System);
+-	bindButton(ctrl.btnA, ctrl.btnATouch, vr::k_EButton_A);
++	// Games with an action manifest (Half-Life: Alyx) still read the legacy state, and Source 2's
++	// fallback takes k_EButton_A on either hand as a snap turn: only report it to legacy games (fix by int_el)
++	if (!hasLoadedActions) {
++		bindButton(ctrl.btnA, ctrl.btnATouch, vr::k_EButton_A);
++	}
+ 	bindButton(ctrl.menu, ctrl.menuTouch, vr::k_EButton_ApplicationMenu);
+ 	bindButton(ctrl.stickBtn, ctrl.stickBtnTouch, vr::k_EButton_SteamVR_Touchpad);
+ 	bindButton(XR_NULL_HANDLE, ctrl.trackpadTouch, vr::k_EButton_SteamVR_Touchpad);
 diff --git a/OpenOVR/Reimpl/BaseInput.h b/OpenOVR/Reimpl/BaseInput.h
 index 09286c4..0715a2b 100644
 --- a/OpenOVR/Reimpl/BaseInput.h
