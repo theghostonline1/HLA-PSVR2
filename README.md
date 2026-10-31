@@ -91,6 +91,8 @@ You can close the game from the PS button menu.
 - `eye_scale`: render size per eye as a share of the panel
 - `mirror`: the headset view on the TV
 - `trigger_effects`: the experimental gun trigger (off by default)
+- `grip_pitch`, `aim_pitch`: the hand angle in degrees (32 points them where
+  the controllers do)
 
 Half-Life: Alyx runs at 60 frames a second whatever `refresh` says there; its
 profile pins that. The game's own launch options, fidelity level and MSAA
