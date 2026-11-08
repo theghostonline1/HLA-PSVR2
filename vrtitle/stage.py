@@ -50,8 +50,10 @@ def main():
     ap.add_argument('--tile-exe', help='release tile: the game program the title looks for (re7.exe)')
     ap.add_argument('--mod', action='append', default=[], help='file or folder put beside the game (kept in step)')
     ap.add_argument('--default', action='append', default=[], help='SRC:NAME put beside the game when missing')
-    ap.add_argument('--runtime', help="a Wine runtime (its lib/ and share/) in place of prospero-win v0.2.0's")
+    ap.add_argument('--runtime', help="a Wine runtime (fetch_kit_runtime.py's folder) in place of prospero-win v0.2.0's")
+    ap.add_argument('--settings', help='"<file> KEY=VALUE" lines the title sets in the game folder on every start')
     ap.add_argument('--steam', help='folder with the Steam API emulator (steam_api64.dll, LICENSE) for app0/pcvr/steam')
+    ap.add_argument('--addon', help='folder with the rules and files for a mod the player adds (app0/pcvr/addon)')
     ap.add_argument('--ini', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ps5xr.ini'))
     a = ap.parse_args()
     if a.tile_exe:
@@ -69,6 +71,22 @@ def main():
         for d in ('lib', 'share'):
             shutil.rmtree(os.path.join(app, 'win', 'wine', d))
             copytree(os.path.join(a.runtime, d), os.path.join(app, 'win', 'wine', d))
+        # The kit title's win/ beside Wine (fetch_kit_runtime.py): its Mesa WGL/Zink and the OpenAL Soft
+        # newer shells load from <root>/win/openal-soft.
+        if os.path.isdir(os.path.join(a.runtime, 'title', 'win')):
+            copytree(os.path.join(a.runtime, 'title', 'win'), os.path.join(app, 'win'))
+        # The Wine, DXVK, vkd3d-proton, Mesa and OpenAL Soft above are the kit's builds, not the prospero-win
+        # release's this folder started from: the kit's own source list and licences go with them.
+        kit = os.path.join(a.runtime, 'licenses')
+        if os.path.isdir(kit):
+            shutil.copy(os.path.join(kit, 'SOURCES.md'), os.path.join(app, 'SOURCES-runtime-kit.md'))
+            copytree(os.path.join(kit, 'LICENSES'), os.path.join(app, 'LICENSES', 'runtime-kit'))
+            with open(os.path.join(app, 'SOURCES.txt')) as f:
+                sources = f.read()
+            with open(os.path.join(app, 'SOURCES.txt'), 'w') as f:
+                f.write('win/wine/lib, win/wine/share, win/mesa-zink and win/openal-soft come from the runtime kit\n'
+                        'listed in SOURCES-runtime-kit.md (licences in LICENSES/runtime-kit), built from\n'
+                        'prospero-win at the revision named there. The rest of this folder is listed below.\n\n' + sources)
     shutil.copy(a.eboot, os.path.join(app, 'eboot.bin'))
     shutil.copy(a.lapy, os.path.join(app, 'lapy.elf'))
     sce = os.path.join(app, 'sce_sys')
@@ -130,10 +148,20 @@ def main():
             src, name = d.rsplit(':', 1)
             os.makedirs(os.path.join(pcvr, 'game-defaults'), exist_ok=True)
             shutil.copy(src, os.path.join(pcvr, 'game-defaults', name))
+        if a.settings:
+            shutil.copy(a.settings, os.path.join(pcvr, 'game-settings'))
         if a.steam:
             copytree(a.steam, os.path.join(pcvr, 'steam'))
+        if a.addon:
+            copytree(a.addon, os.path.join(pcvr, 'addon'))
         upd = os.path.join(pcvr, 'prefix-update', 'drive_c', 'windows', 'system32')
         os.makedirs(upd, exist_ok=True)
+        # The kit's DXVK and vkd3d-proton follow its Wine into every prefix, new or old (the template's
+        # are PC5's: DXVK 2.6.2-prospero2, vkd3d-proton 2.14.1).
+        for arch, vkd3d, folder in (('x64', 'x86_64-windows', 'system32'), ('x32', 'i386-windows', 'syswow64')):
+            for src in (os.path.join(a.runtime or '', 'dxvk', arch), os.path.join(a.runtime or '', 'lib', 'vkd3d-proton', vkd3d)):
+                if a.runtime and os.path.isdir(src):
+                    copytree(src, os.path.join(pcvr, 'prefix-update', 'drive_c', 'windows', folder))
         shutil.copy(os.path.join(WXR, 'out-pe', 'wineopenxr.dll'), os.path.join(upd, 'wineopenxr.dll'))
         json.dump(MANIFEST, open(os.path.join(upd, 'wineopenxr64.json'), 'w'), indent=2)
     else:

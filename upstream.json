@@ -1,0 +1,15 @@
+{
+ "_": "What the tile is built from: Playden's fork of prospero-win at this revision, and the runtime kit Playden packaged from it. deps.sh and build.sh read it.",
+ "prospero_win": {
+  "repo": "https://github.com/leolobato/prospero-win.git",
+  "revision": "86d19170cbe251794c3a286f2864492edd6803a4",
+  "upstream_repo": "https://github.com/mpereiraesaa/prospero-win.git",
+  "upstream_release": "v0.3.0"
+ },
+ "kit": {
+  "name": "kit020",
+  "playden_release": "v0.11.0-beta.1",
+  "url": "https://github.com/leolobato/playden-ps5/releases/download/v0.11.0-beta.1/playden-kit-0.20.zip",
+  "runtime_revision": "86d1917-kit-0.20"
+ }
+}

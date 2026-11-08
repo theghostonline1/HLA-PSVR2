@@ -61,49 +61,40 @@ index deed9ca..552a1d1 100644
 +int pw_audio_ps5_port_state(int handle,unsigned *output,unsigned *reroutes);
  
  #endif
+diff --git a/native/pw_data_mount.c b/native/pw_data_mount.c
+index 4bd5855..f9354b7 100644
+--- a/native/pw_data_mount.c
++++ b/native/pw_data_mount.c
+@@ -45,6 +45,7 @@ int pw_data_mount_request_with(const PwDataMountOps *ops, int32_t pid,
+     else
+         detail->helper_errno = errno ? errno : EIO;
+ 
++#ifndef PW_VR_TITLE
+     /* It also leaves the real UID at 0. Wine's server refuses a prefix that
+      * is not owned by the real UID, and private bottles belong to the app
+      * user, so return the real UID too. Do it while the effective UID is
+@@ -73,6 +74,13 @@ int pw_data_mount_request_with(const PwDataMountOps *ops, int32_t pid,
+         errno = EACCES;
+         return -1;
+     }
++#else
++    /* A PS VR2 title stays root after the grant, as every prospero-win title did before 0.3: the
++     * players' prefixes, saves, logs and Ghost VR's runtimes were all made by root titles, and Wine's
++     * server refuses a prefix the real UID doesn't own (kit 0.20 console run 11-08: the RE2 tile ended
++     * before its log could open). */
++    (void)original_effective_uid;
++#endif
+ 
+     /* A successful wire response is necessary, then confirm actual access.
+      * Without one, /data that was already visible is still usable as before. */
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index 65a2111..9cb56a3 100644
+index e27f5d7..049be0c 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
-@@ -56,7 +56,9 @@
- #include <time.h>
- #include <unistd.h>
- 
-+#ifndef PW_TITLE_ID
- #define PW_TITLE_ID "PPSA99995"
-+#endif
- #define PW_APP_NAME "prospero-win-wine64"
- 
- /* Where the title's Wine runtime can be seen: /app0 inside the sandbox;
-@@ -66,7 +68,23 @@
- /* Its 64-bit PE modules, among them the WoW64 CPU backends. */
- #define PW_WINE64_PE_RUNTIME "/win/wine/lib/wine/x86_64-windows"
- #define PW_SANDBOX_APP0 "/mnt/sandbox/" PW_TITLE_ID "_000/app0"
--static const char *const runtime_roots[] = { "/app0", PW_SANDBOX_APP0 };
-+/* The sandbox is <title>_000 unless the last run's has not gone yet: a
-+ * quick relaunch got _001 and found no runtime at _000. Found once /data
-+ * (the real root) is granted. */
-+static char sandbox_app0[64] = PW_SANDBOX_APP0;
-+static const char *runtime_roots[] = { "/app0", sandbox_app0 };
-+static void find_sandbox_app0(void)
-+{
-+    struct stat st;
-+    char path[96];
-+    for (int n = 9; n >= 0; n--) {
-+        snprintf(path, sizeof(path), "/mnt/sandbox/" PW_TITLE_ID "_%03d/app0/eboot.bin", n);
-+        if (stat(path, &st) == 0) {
-+            snprintf(sandbox_app0, sizeof(sandbox_app0), "/mnt/sandbox/" PW_TITLE_ID "_%03d/app0", n);
-+            return;
-+        }
-+    }
-+}
- /* The title's data: profiles/, input/, prefix/ and prefixes/<name>. */
- #define PW_WINE64_ROOT_DATA "/data/prospero-win"            /* when /data is granted */
- #define PW_WINE64_ROOT_SANDBOX "/download0/prospero-win"    /* sandbox fallback */
-@@ -235,9 +253,11 @@ static const PwPadKeyMap pad_open_map[] = { { PAD_CROSS, 0x20, 0, 0, "cross" } }
- 
- 
- int sceSystemServiceLoadExec(const char *path, char *const argv[]);
+@@ -337,9 +337,11 @@ int sceSystemServiceLoadExec(const char *path, char *const argv[]);
+ int sceKernelDlsym(int32_t handle, const char *symbol, void **address);
+ int sceSystemServiceGetAppIdOfRunningBigApp(void);
+ int sceSystemServiceKillApp(int app_id, int how, int reason, int core_dump);
 +int sceSysmoduleLoadModule(uint16_t id);
  int32_t sceKernelLoadStartModule(const char *path, size_t argc, const void *argv,
                                   uint32_t flags, const void *option, int *result);
@@ -112,7 +103,7 @@ index 65a2111..9cb56a3 100644
  int sceKernelAvailableFlexibleMemorySize(size_t *bytes);
  
  /* libkernel's description of one mapping of the title's own address space
-@@ -385,6 +405,7 @@ static int audio_port = -1;
+@@ -683,6 +685,7 @@ static int audio_port = -1;
  /* Grains played, and those with any sound in them. */
  static volatile unsigned long audio_grains, audio_audible;
  
@@ -120,7 +111,7 @@ index 65a2111..9cb56a3 100644
  static int wine_audio(void *context, const int16_t *frames)
  {
      (void)context;
-@@ -602,15 +623,49 @@ static int capture_fd(int fd, PwFdForward *forward)
+@@ -902,6 +905,28 @@ static int capture_fd(int fd, PwFdForward *forward)
  
  static PwWineLaunch launch;
  
@@ -146,35 +137,37 @@ index 65a2111..9cb56a3 100644
 +#else
 +static void vr_title_shutdown(const char *why) { (void)why; }
 +#endif
-+
- /* Replace this process with the title again: app's game, or the launcher
-  * when app is NULL. /app0 is not visible once /data is granted, so the
-  * sandbox's view of the same eboot is tried next. Returns only on failure. */
- static void restart_title(const PwWineApp *app, uint32_t cycle, const char *reason)
+ /* End a single-program title for the console's home. A process that ends
+  * by itself, by exit() or _exit(0) alike, is reported by the console as
+  * "Something went wrong with this game or app"; one the system closes is
+@@ -914,6 +939,7 @@ static void leave_to_home(const char *reason)
  {
--    static const char *const eboots[] = { "/app0/eboot.bin", PW_SANDBOX_APP0 "/eboot.bin" };
-+    static char sandbox_eboot[80];
-+    const char *const eboots[] = { "/app0/eboot.bin", sandbox_eboot };
-+    snprintf(sandbox_eboot, sizeof(sandbox_eboot), "%s/eboot.bin", sandbox_app0);
+     int app_id, rc = -1;
+ 
++    vr_title_shutdown(reason);
+     display_quiesce(reason);
+     app_id = sceSystemServiceGetAppIdOfRunningBigApp();
+     PS5LOG_LOG("PW_WINE64 leave close app_id=0x%x", (unsigned)app_id);
+@@ -995,6 +1021,15 @@ static void restart_title(const PwWineApp *app, uint32_t cycle, const char *reas
      static char storage[2 * PW_WINE_LAUNCH_PATH_MAX + 64];
      char *next[PW_WINE_LAUNCH_ARGS];
  
 +    vr_title_shutdown(reason);
 +#ifdef PW_TILE_PROFILE
-+    /* A game's own tile has no launcher to go back to: Home. */
++    /* A game's own tile has no launcher to go back to: Home, closed by the
++     * system as the PS button's Close does, so the console reports no crash. */
 +    if (!app) {
 +        PS5LOG_LOG("PW_WINE64 tile exit reason=%s", reason);
-+        pw_diagnostics_close(reason);
-+        _exit(0);
++        leave_to_home(reason);
 +    }
 +#endif
-     if (!pw_wine_launch_argv(app, cycle, storage, sizeof(storage), next, PW_WINE_LAUNCH_ARGS)) {
-         PS5LOG_LOG("PW_WINE64 restart refused: arguments do not fit");
+     if (per_game_mode) {
+         PS5LOG_LOG("PW_WINE64 per-game title will exit reason=%s", reason);
          return;
-@@ -636,6 +691,506 @@ static void on_exit_report(void)
- 
- /* ---- library ------------------------------------------------------------ */
- 
+@@ -1149,6 +1184,505 @@ static int wait_for_game_drive(const PwTitlePublicationPlatform *platform, int s
+     }
+     return status;
+ }
 +#ifdef PW_TILE_GAME_EXE
 +/* A game's own tile carries its mod files, prefix and profile template in
 + * app0/pcvr. Before the profiles load: find the player's game folder, put the
@@ -674,22 +667,23 @@ index 65a2111..9cb56a3 100644
 +    }
 +}
 +#endif
-+
+ 
  /* Complete the one-shot helper exchange before loading profiles or starting
   * Wine. A failed or incomplete request closes this process to Home. */
- static int open_library(void)
-@@ -651,6 +1206,10 @@ static int open_library(void)
-                mount.helper_errno, mount.data_after, mount.elevated_after, mount.waited_ms,
-                mount.settled_ms, status == 0 ? library_root : "unavailable");
-     if (status != 0) return -1;
+@@ -1223,6 +1757,12 @@ static int open_library(void)
+         library.entries[0].status = PW_OK;
+         library.entries[0].profile = title_publication.profile;
+     }
 +#ifdef PW_TILE_GAME_EXE
-+    find_sandbox_app0();
++    /* tile_setup reads the tile's files in app0/pcvr: the sandbox is found
++     * here, not only after open_library as for other titles. */
++    (void)pw_title_sandbox_find(title_id, sandbox_probe, NULL, sandbox_app0, sizeof(sandbox_app0));
 +    tile_setup();
 +#endif
-     status = pw_wine_library_load(&library, library_root);
-     catalog_count = 0;
-     for (uint32_t i = 0; i < library.count; i++) {
-@@ -835,6 +1394,7 @@ static void early_fault(int sig, siginfo_t *info, void *opaque)
+     status = per_game_mode ? PW_OK : pw_wine_library_load(&library, library_root);
+     if (status != PW_OK && per_game_mode) {
+         (void)pw_title_session_failed(&title_session, 0, 0);
+@@ -1428,6 +1968,7 @@ static void early_fault(int sig, siginfo_t *info, void *opaque)
          }
      }
      pw_diagnostics_emergency(sig, (uintptr_t)(info ? info->si_addr : NULL), rip, segment, offset);
@@ -697,10 +691,10 @@ index 65a2111..9cb56a3 100644
      _exit(3);
  }
  
-@@ -960,12 +1520,84 @@ int main(int argc, char **argv)
-                            &log_config, NULL) == 0)
-         ps5log_init(&log_config, PW_TITLE_ID, PW_APP_NAME, now_ns());
+@@ -1751,6 +2292,41 @@ int main(int argc, char **argv)
+     }
      pw_hid_ps5_preload(hid_log);   /* before the /data grant changes the title's credentials */
+     pw_osk_ps5_preload(osk_log);   /* the dialog's module is a system module too */
 +#ifdef PW_VR_TITLE
 +    {
 +        /* PS VR2's system modules, for the same reason: after the grant a load
@@ -736,12 +730,13 @@ index 65a2111..9cb56a3 100644
 +        }
 +    }
 +#endif
-     if (open_library() != 0) {
-         PS5LOG_LOG("PW_WINE64 startup blocked reason=data-helper-incomplete");
-         ps5log_close("data-helper-incomplete");
+     {
+         /* The grant shows the sandboxes and hides /app0: see pw_title_sandbox.h. */
+         int library_status = open_library();
+@@ -1765,6 +2341,35 @@ int main(int argc, char **argv)
+         ps5log_close(per_game_mode ? "per-game-bootstrap" : "data-helper-incomplete");
          return 1;
      }
-+    find_sandbox_app0();
 +#ifdef PW_VR_SELFTEST
 +    {
 +        extern int psvr2_selftest(const char *tag, int frames);
@@ -771,7 +766,13 @@ index 65a2111..9cb56a3 100644
 +        }
 +    }
 +#endif
-     (void)pw_wine_launch_parse(argc, argv, catalog, catalog_count, &launch);
+     if (per_game_mode) {
+         memset(&launch, 0, sizeof(launch));
+         launch.mode = PW_WINE_LAUNCH_GAME;
+@@ -1773,6 +2378,13 @@ int main(int argc, char **argv)
+     } else {
+         (void)pw_wine_launch_parse(argc, argv, catalog, catalog_count, &launch);
+     }
 +#ifdef PW_TILE_PROFILE
 +    if (launch.mode != PW_WINE_LAUNCH_GAME) {
 +        static char *const tile_argv[] = { "eboot.bin", "profile=" PW_TILE_PROFILE, NULL };
@@ -779,22 +780,22 @@ index 65a2111..9cb56a3 100644
 +        PS5LOG_LOG("PW_WINE64 tile profile=%s game=%d", PW_TILE_PROFILE, launch.mode == PW_WINE_LAUNCH_GAME);
 +    }
 +#endif
-     (void)pw_diagnostics_open(library_root, PW_BUILD_ID,
-                               launch.app ? launch.app->id : "launcher", launch.cycle);
-     PS5LOG_LOG("PW_WINE64 args argc=%d mode=%s profile=%s cycle=%u refused=%u", argc,
-@@ -1150,6 +1782,9 @@ int main(int argc, char **argv)
-                start.segment_count, start.module_start_result, start.adopted != NULL,
-                start.virtual_stats != NULL);
+     if (!diagnostics_opened)
+         (void)pw_diagnostics_open(library_root, PW_BUILD_ID,
+                                   launch.app ? launch.app->id : "launcher", launch.cycle);
+@@ -2173,6 +2785,9 @@ int main(int argc, char **argv)
      install_early_fault_report(&start);
+     if (status == PW_OK)
+         wine_dlsym_fn = (void *(*)(void *, const char *))(uintptr_t)pw_prx_lookup(start.descriptor, "dlsym");
 +#ifdef PW_VR_TITLE
 +    vr_ntdll = start.descriptor;
 +#endif
      atexit(on_exit_report);
      if (status == PW_OK) {
          void (*set_sink)(void (*)(const char *, size_t)) = (void (*)(void (*)(const char *, size_t)))
-@@ -1168,7 +1803,14 @@ int main(int argc, char **argv)
-             rumble = (int (*)(uint32_t *, uint32_t *))
-                 (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_rumble");
+@@ -2219,7 +2834,14 @@ int main(int argc, char **argv)
+                 (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_set_menu");
+             PS5LOG_LOG("PW_WINE64 menu=%s", set_menu ? "l3+r3" : "unavailable");
          }
 +#ifdef PW_VR_TITLE
 +        /* No spinner of the title's own: its sceAgcInit before PS VR2's
@@ -807,7 +808,7 @@ index 65a2111..9cb56a3 100644
          pad_status = pw_pad_ps5_platform_ops(&pad_ops);
          if (pad_status == PW_OK)
              pad_status = pw_pad_ps5_open(&pad, &pad_ops, pad_open_map,
-@@ -1205,10 +1847,32 @@ int main(int argc, char **argv)
+@@ -2309,6 +2931,28 @@ int main(int argc, char **argv)
              void (*set_audio)(PwWineAudioSink, void *) = (void (*)(PwWineAudioSink, void *))
                  (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_set_audio_sink");
              int audio_status = set_audio ? pw_audio_ps5_platform_ops(&audio_ops) : PW_ERR_NOT_FOUND;
@@ -833,7 +834,12 @@ index 65a2111..9cb56a3 100644
 +                pw_audio_ps5_type = 2;
 +            }
 +#endif
+             /* The audio library sets up its connection with the system's
+              * audio service under the process umask; with the private 077 the
+              * port does not open (status state, measured after eba69f8). Open
+@@ -2317,8 +2961,8 @@ int main(int argc, char **argv)
              if (audio_status == PW_OK) audio_status = pw_audio_ps5_open_port(&audio_ops, &audio_port);
+             if (audio_mask >= 0) (void)pw_title_ps5_umask((unsigned)audio_mask);
              if (audio_status == PW_OK) set_audio(wine_audio, NULL);
 -            PS5LOG_LOG("PW_WINE64 audio sink=%d port=%d status=%s", set_audio != NULL, audio_port,
 -                       pw_result_name(audio_status));
@@ -842,7 +848,7 @@ index 65a2111..9cb56a3 100644
          }
          /* The game starts in its profile's working directory. A title
           * cannot chdir, so ntdll keeps a logical one (wine/ps5/pw_wine_cwd.h),
-@@ -1398,6 +2062,15 @@ int main(int argc, char **argv)
+@@ -2794,6 +3438,15 @@ int main(int argc, char **argv)
              restart_title(NULL, launch.cycle + 1u, "close-timeout");
              break;
          }
@@ -858,11 +864,11 @@ index 65a2111..9cb56a3 100644
          if (tick % 60 == 0) {
              uint64_t v[16] = { 0 };
  
-@@ -1465,6 +2138,7 @@ int main(int argc, char **argv)
+@@ -2863,6 +3516,7 @@ int main(int argc, char **argv)
          }
      }
      PS5LOG_LOG("PW_WINE64 done status=%d stage=%d", status, start.stage);
 +    vr_title_shutdown("done");
-     if (status != PW_OK) restart_title(NULL, launch.cycle + 1u, "start-failed");
-     pw_diagnostics_close(status == PW_OK ? "wine64-restart-failed" : "wine64-start-failed");
-     _exit(1);
+     if (status != PW_OK) {
+         if (per_game_mode) (void)pw_title_session_failed(&title_session, 1, status);
+         restart_title(NULL, launch.cycle + 1u, "start-failed");

@@ -10,6 +10,8 @@ O=$P/out
 ID=PPSA99198
 mkdir -p "$O"
 export LLVM_CONFIG=${LLVM_CONFIG:-/opt/homebrew/opt/llvm@18/bin/llvm-config}
+# The Wine runtime: upstream.json's kit (Playden's build of prospero-win), fetched by deps.sh.
+KIT_DIR=dl/$(python3 -c 'import json,os; print(os.path.basename(json.load(open("upstream.json"))["kit"]["url"])[:-4])')-runtime
 
 wineopenxr/build_unix.sh wineopenxr/out-unix
 wineopenxr/build_pe.sh wineopenxr/out-pe
@@ -20,12 +22,12 @@ vrtitle/build_title.sh "$O/hla-title" -DPW_VR_TITLE=1 "-DPW_TITLE_ID=\"$ID\"" '-
     '-DPW_TILE_GAME_EXE="game/bin/win64/hlvr.exe"' '-DPW_TILE_GAME_DIR="pcvr/HLA"' \
     '-DPW_TILE_STEAM_APPID="546560"' '-DPW_TILE_STEAM_DIR="game/bin/win64"'
 (cd refs/lapy-b48b7d7 && PS5_PAYLOAD_SDK=$P/refs/sdk/ps5-payload-sdk LAPY_KEEP_LEVEL=0 \
-    make -s owned-helper TARGET_TITLE=$ID LOGGING_CLIENT=$P/prospero-win-v020/native/ps5log)
+    make -s owned-helper TARGET_TITLE=$ID LOGGING_CLIENT=$P/prospero-win-src/native/ps5log)
 python3 vrtitle/stage.py --title-id $ID --name "Half-Life: Alyx" --label "HL:A" \
     --icon hla/icon0.png --profile hla --eboot "$O/hla-title/eboot.bin" \
     --lapy refs/lapy-b48b7d7/build/owned_root_helper-$ID/lapy.elf --out "$O/stage-hla" \
     --tile-exe 'game\bin\win64\hlvr.exe' --mod hla/game/ --mod "$O/mods/" \
-    --runtime dl/playden-kit-0.12-runtime \
+    --runtime "$KIT_DIR" \
     --steam dl/gbe/steam \
     --overrides 'd3d8,d3d9,d3d10core,d3d11,dxgi=n;openvr_api=n' \
     --args "$(tr '\n' ' ' < hla/launch-options.txt | sed 's/  */ /g; s/ $//')" \

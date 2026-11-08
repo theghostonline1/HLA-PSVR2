@@ -109,9 +109,12 @@ Builds on macOS (Apple Silicon is fine) with Homebrew's `llvm@18`,
     ./deps.sh
     ./build.sh
 
-`deps.sh` fetches the pinned sources and packages (prospero-win v0.2.0 and
-its release, Playden's kit 0.12 Wine runtime, PC5's template prefix, the PS5
-payload SDK, Lapy, OpenComposite, gbe_fork) into `refs/` and `dl/`.
+`deps.sh` fetches the pinned sources and packages into `refs/` and `dl/`:
+prospero-win at the revision `upstream.json` names (Playden's fork of it:
+upstream's releases plus the fixes Playden's kits carry), Playden's runtime
+kit (Wine, DXVK, vkd3d-proton, Mesa and OpenAL Soft built from that revision,
+0.20 now), PC5's template prefix, the PS5 payload SDK, Lapy, OpenComposite and
+gbe_fork.
 `build.sh` writes the app folder to `out/PPSA99198`.
 
 - `ps5xr/runtime/src` is PS5XR, an OpenXR runtime on PS VR2: the headset,
