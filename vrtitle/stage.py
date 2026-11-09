@@ -115,6 +115,9 @@ def main():
         # A direct-memory run table that a large game does not fill (patch_ntdll_runs.py).
         subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'patch_ntdll_runs.py'),
                         os.path.join(lib, 'x86_64-unix', 'ntdll.prx'), TOOL], check=True)
+        # An ending thread leaves the in-process server's table of 1024 (patch_ntdll_unregister.py, from Ghost VR).
+        subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'patch_ntdll_unregister.py'),
+                        os.path.join(lib, 'x86_64-unix', 'ntdll.prx'), TOOL], check=True)
 
     # The profile.
     os.makedirs(os.path.join(data, 'profiles'), exist_ok=True)
