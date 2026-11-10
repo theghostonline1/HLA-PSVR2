@@ -166,6 +166,12 @@ def main():
                 if a.runtime and os.path.isdir(src):
                     copytree(src, os.path.join(pcvr, 'prefix-update', 'drive_c', 'windows', folder))
         shutil.copy(os.path.join(WXR, 'out-pe', 'wineopenxr.dll'), os.path.join(upd, 'wineopenxr.dll'))
+        # DXVK's options (the profile's DXVK_CONFIG_FILE=C:/dxvk.conf: an env value can't hold DXVK_CONFIG's ;).
+        # The game and its graphics share the console's 12 GiB, but DXVK names the card 8 GB on this runtime
+        # and Half-Life: Alyx then offers detail levels that want 7.5 GB ("Have: 8.0 GB"); at 4 GB it keeps to
+        # the ones that fit. Overcommit stays (N30RYU): a failed allocation past DXVK's heap view ended it.
+        open(os.path.join(pcvr, 'prefix-update', 'drive_c', 'dxvk.conf'), 'w', newline='\n').write(
+            'dxvk.allowMemoryOvercommit = True\ndxgi.maxDeviceMemory = 4096\n')
         json.dump(MANIFEST, open(os.path.join(upd, 'wineopenxr64.json'), 'w'), indent=2)
     else:
         open(os.path.join(data, 'profiles', a.profile + '.profile'), 'w', newline='\n').write(profile)

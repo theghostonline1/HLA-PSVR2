@@ -8,6 +8,32 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Every live space, under space_mu: a handle the app passes is looked up here before it is read, as a
+ * destroyed one is freed memory (Ghost VR report 217: Unity ended a frame on the space it had just
+ * replaced, and the magic check read the freed block). The session lists change under the same lock. */
+static pthread_mutex_t space_mu = PTHREAD_MUTEX_INITIALIZER;
+static ps5xr_space **live_spaces;
+static size_t live_n, live_cap;
+
+static bool live_has(XrSpace h)
+{
+    bool found = false;
+    pthread_mutex_lock(&space_mu);
+    for (size_t i = 0; i < live_n && !found; i++)
+        found = (XrSpace)live_spaces[i] == h;
+    pthread_mutex_unlock(&space_mu);
+    return found;
+}
+
+static void live_del_locked(ps5xr_space *sp)
+{
+    for (size_t i = 0; i < live_n; i++)
+        if (live_spaces[i] == sp) {
+            live_spaces[i] = live_spaces[--live_n];
+            break;
+        }
+}
+
 int sceKernelUsleep(unsigned usec);
 
 #define DEG(x) ((x) * 0.017453292f)
@@ -298,11 +324,15 @@ static XrResult XRAPI_CALL x_DestroySession(XrSession session)
     debug_set_session(NULL);
     psvr2_output_stop();
     vk_session_destroy(s);
+    pthread_mutex_lock(&space_mu);
     for (ps5xr_space *sp = s->spaces, *n; sp; sp = n) {
         n = sp->next;
+        live_del_locked(sp);
         sp->magic = 0;
         free(sp);
     }
+    s->spaces = NULL;
+    pthread_mutex_unlock(&space_mu);
     s->magic = 0;
     s->inst->session = NULL;
     free(s);
@@ -392,15 +422,30 @@ static ps5xr_space *space_new(ps5xr_session *s, const XrPosef *pose)
     sp->magic = MAGIC_SPACE;
     sp->session = s;
     sp->offset = xp_from_xr(pose);
+    pthread_mutex_lock(&space_mu);
+    if (live_n == live_cap) {
+        size_t cap = live_cap ? live_cap * 2 : 32;
+        ps5xr_space **grown = realloc(live_spaces, cap * sizeof *grown);
+        if (!grown) {
+            pthread_mutex_unlock(&space_mu);
+            free(sp);
+            return NULL;
+        }
+        live_spaces = grown, live_cap = cap;
+    }
+    live_spaces[live_n++] = sp;
     sp->next = s->spaces;
     s->spaces = sp;
+    pthread_mutex_unlock(&space_mu);
     return sp;
 }
 
 static ps5xr_space *space_get(XrSpace h)
 {
+    if (!h || !live_has(h))
+        return NULL;
     ps5xr_space *sp = (ps5xr_space *)h;
-    return sp && sp->magic == MAGIC_SPACE ? sp : NULL;
+    return sp->magic == MAGIC_SPACE ? sp : NULL;
 }
 
 static XrResult XRAPI_CALL x_CreateReferenceSpace(XrSession session, const XrReferenceSpaceCreateInfo *info,
@@ -473,12 +518,15 @@ static XrResult XRAPI_CALL x_DestroySpace(XrSpace space)
     if (!sp)
         return XR_ERROR_HANDLE_INVALID;
     ps5xr_session *s = sp->session;
+    pthread_mutex_lock(&space_mu);
     for (ps5xr_space **p = &s->spaces; *p; p = &(*p)->next)
         if (*p == sp) {
             *p = sp->next;
             break;
         }
+    live_del_locked(sp);
     sp->magic = 0;
+    pthread_mutex_unlock(&space_mu);
     free(sp);
     return XR_SUCCESS;
 }
