@@ -336,6 +336,11 @@ XrResult vk_output_start(ps5xr_session *s)
             XRLOG("vulkan: output buffer %d: %ux%u at %p (memory type %d, %lu bytes)", i, s->eye_w * 2, s->eye_h,
                   s->out_ptr[i], type, (unsigned long)mr.size);
         }
+    } else {
+        const size_t size = (size_t)s->eye_w * 2 * s->eye_h * 4;
+        for (int i = 0; i < OUT_BUFFERS; i++)
+            if (s->out_ptr[i])
+                memset(s->out_ptr[i], 0, size);
     }
     if (psvr2_output_start(s->eye_w, s->eye_h, s->out_ptr, OUT_BUFFERS, s->mode) != 0)
         return XR_ERROR_RUNTIME_FAILURE;
