@@ -1320,6 +1320,66 @@ static void wait_display_live(void)
           (unsigned long)count);
 }
 
+static const uint8_t *boot_glyph(char ch)
+{
+    static const struct { char c; uint8_t r[7]; } font[] = {
+        {'A', {0x0e,0x11,0x11,0x1f,0x11,0x11,0x11}}, {'D', {0x1e,0x11,0x11,0x11,0x11,0x11,0x1e}},
+        {'E', {0x1f,0x10,0x10,0x1e,0x10,0x10,0x1f}}, {'F', {0x1f,0x10,0x10,0x1e,0x10,0x10,0x10}},
+        {'G', {0x0e,0x11,0x10,0x17,0x11,0x11,0x0f}}, {'H', {0x11,0x11,0x11,0x1f,0x11,0x11,0x11}},
+        {'I', {0x0e,0x04,0x04,0x04,0x04,0x04,0x0e}}, {'L', {0x10,0x10,0x10,0x10,0x10,0x10,0x1f}},
+        {'N', {0x11,0x19,0x15,0x13,0x11,0x11,0x11}}, {'O', {0x0e,0x11,0x11,0x11,0x11,0x11,0x0e}},
+        {'X', {0x11,0x11,0x0a,0x04,0x0a,0x11,0x11}}, {'Y', {0x11,0x11,0x0a,0x04,0x04,0x04,0x04}},
+        {'-', {0x00,0x00,0x00,0x1f,0x00,0x00,0x00}}, {':', {0x00,0x04,0x04,0x00,0x04,0x04,0x00}},
+        {'.', {0x00,0x00,0x00,0x00,0x00,0x0c,0x0c}}, {' ', {0x00,0x00,0x00,0x00,0x00,0x00,0x00}},
+    };
+    for (size_t i = 0; i < sizeof font / sizeof font[0]; i++)
+        if (font[i].c == ch)
+            return font[i].r;
+    return font[sizeof font / sizeof font[0] - 1].r;
+}
+
+static void draw_boot_text(uint32_t *pix, uint32_t stride, uint32_t w, uint32_t h,
+                           uint32_t cx, uint32_t cy, uint32_t scale, const char *text, uint32_t rgba)
+{
+    size_t len = strlen(text);
+    if (!len)
+        return;
+    uint32_t tw = (uint32_t)(len * 6 - 1) * scale, th = 7 * scale;
+    uint32_t x0 = cx > tw / 2 ? cx - tw / 2 : 0, y0 = cy > th / 2 ? cy - th / 2 : 0;
+    for (size_t i = 0; i < len; i++) {
+        const uint8_t *g = boot_glyph(text[i]);
+        for (uint32_t ry = 0; ry < 7; ry++)
+            for (uint32_t rx = 0; rx < 5; rx++)
+                if (g[ry] & (1u << (4 - rx)))
+                    for (uint32_t sy = 0; sy < scale; sy++)
+                        for (uint32_t sx = 0; sx < scale; sx++) {
+                            uint32_t x = x0 + (uint32_t)i * 6 * scale + rx * scale + sx;
+                            uint32_t y = y0 + ry * scale + sy;
+                            if (x < w && y < h)
+                                pix[(size_t)y * stride + x] = rgba;
+                        }
+    }
+}
+
+#define BOOT_RGBA(r, g, b, a) \
+    ((uint32_t)(r) | ((uint32_t)(g) << 8) | ((uint32_t)(b) << 16) | ((uint32_t)(a) << 24))
+
+static void draw_boot_banner(uint32_t *buf0, uint32_t eye_w, uint32_t eye_h)
+{
+    if (!buf0 || eye_w < 320 || eye_h < 320)
+        return;
+    const uint32_t stride = 2 * eye_w;
+    const uint32_t scale = eye_h / 320 < 3 ? 3 : eye_h / 320;
+    for (int e = 0; e < 2; e++) {
+        uint32_t *eye = buf0 + (size_t)e * eye_w;
+        uint32_t cx = eye_w / 2, cy = eye_h / 2;
+        draw_boot_text(eye, stride, eye_w, eye_h, cx, cy - 8 * scale, scale, "HALF-LIFE: ALYX",
+                       BOOT_RGBA(255, 240, 230, 255));
+        draw_boot_text(eye, stride, eye_w, eye_h, cx, cy + 8 * scale, scale, "LOADING...",
+                       BOOT_RGBA(160, 196, 255, 255));
+    }
+}
+
 int psvr2_output_start(uint32_t eye_w, uint32_t eye_h, void *const *buffers, int count, int mode)
 {
     if (!H.loaded || H.active || count < 2 || count > MAX_BUFFERS)
@@ -1327,6 +1387,7 @@ int psvr2_output_start(uint32_t eye_w, uint32_t eye_h, void *const *buffers, int
     H.eye_w = eye_w;
     H.eye_h = eye_h;
     H.nbuf = (uint32_t)count;
+    draw_boot_banner((uint32_t *)buffers[0], eye_w, eye_h);
     mirror_apply(); /* before VR mode, as Horizon does */
     const uint64_t vr = mode == PSVR2_MODE_90 ? VR_MODE_90HZ : VR_MODE_120HZ;
     int rc = sceHmd2ReprojectionEnableVrMode(vr);
