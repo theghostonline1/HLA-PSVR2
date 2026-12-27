@@ -127,6 +127,48 @@ typedef struct {
 int sceKernelGetModuleInfo(int handle, module_info_t *info);
 int sceKernelGetModuleList(int32_t *handles, size_t num, size_t *actual);
 
+static pthread_once_t notify_once = PTHREAD_ONCE_INIT;
+static int (*notify_fn)(int, const void *, size_t, int);
+
+static void notify_probe(void)
+{
+    int32_t handles[256];
+    size_t n = 0;
+    if (sceKernelGetModuleList(handles, 256, &n) != 0)
+        return;
+    for (size_t i = 0; i < n; i++) {
+        module_info_t mi;
+        memset(&mi, 0, sizeof mi);
+        mi.size = sizeof mi;
+        if (sceKernelGetModuleInfo(handles[i], &mi) != 0)
+            continue;
+        if (!strncmp(mi.name, "libkernel", 9)) {
+            void *sym = NULL;
+            if (sceKernelDlsym(handles[i], "sceKernelSendNotificationRequest", &sym) == 0 && sym) {
+                notify_fn = (int (*)(int, const void *, size_t, int))sym;
+                return;
+            }
+        }
+    }
+}
+
+static void psvr2_notify(const char *msg)
+{
+    if (!msg)
+        return;
+    pthread_once(&notify_once, notify_probe);
+    if (!notify_fn)
+        return;
+    struct {
+        char reserved[45];
+        char message[1024];
+        char rest[2051];
+    } req;
+    memset(&req, 0, sizeof req);
+    snprintf(req.message, sizeof req.message, "%s", msg);
+    (void)notify_fn(0, &req, sizeof req, 0);
+}
+
 static int load_sysmodule(uint32_t id, const char *name)
 {
     int rc = sceSysmoduleLoadModule(id);
@@ -1119,19 +1161,25 @@ static int psvr2_init_impl(void)
 
     int h = load_sysmodule(SYSMODULE_HMD2, "libSceHmd2");
     if (h < 0 || resolve_module(h, "libSceHmd2.sprx", kHmd2Slots, COUNT(kHmd2Slots),
-                                klibSceHmd2Exports, COUNT(klibSceHmd2Exports), &klibSceHmd2Anchor))
+                                klibSceHmd2Exports, COUNT(klibSceHmd2Exports), &klibSceHmd2Anchor)) {
+        psvr2_notify("HLA-PSVR2: PS VR2 module bind failed for libSceHmd2 (check ps5xr log).");
         return -1;
+    }
     h = load_sysmodule(SYSMODULE_VRTRACKER2, "libSceVrTracker2");
     if (h < 0 || resolve_module(h, "libSceVrTracker2.sprx", kVrTracker2Slots,
                                 COUNT(kVrTracker2Slots), klibSceVrTracker2Exports,
-                                COUNT(klibSceVrTracker2Exports), &klibSceVrTracker2Anchor))
+                                COUNT(klibSceVrTracker2Exports), &klibSceVrTracker2Anchor)) {
+        psvr2_notify("HLA-PSVR2: PS VR2 module bind failed for libSceVrTracker2 (check ps5xr log).");
         return -1;
+    }
 
     uint8_t init[16] = {0};
     int rc = sceHmd2Initialize(init);
     XRLOG("psvr2: sceHmd2Initialize -> 0x%08x", rc);
-    if (rc != 0)
+    if (rc != 0) {
+        psvr2_notify("HLA-PSVR2: PS VR2 headset failed to initialize. Is it turned on?");
         return -1;
+    }
     dump_identity();
     float fov[16];
     memset(fov, 0, sizeof fov);
@@ -1139,8 +1187,10 @@ static int psvr2_init_impl(void)
     memcpy(H.fov, fov, sizeof H.fov);
     XRLOG("psvr2: FOV rc 0x%08x out %.4f in %.4f top %.4f bottom %.4f", rc, (double)fov[0],
           (double)fov[1], (double)fov[2], (double)fov[3]);
-    if (rc != 0 || H.fov[0] <= 0.0f || H.fov[2] <= 0.0f)
+    if (rc != 0 || H.fov[0] <= 0.0f || H.fov[2] <= 0.0f) {
+        psvr2_notify("HLA-PSVR2: failed to read PS VR2 optics (check ps5xr log).");
         return -1;
+    }
     H.hmd = sceHmd2Open(H.user, 0, 0, NULL);
     H.info.panel_w = 2000;
     H.info.panel_h = 2040;
@@ -1149,8 +1199,10 @@ static int psvr2_init_impl(void)
     read_device_info();
     XRLOG("psvr2: sceHmd2Open -> 0x%08x; status %d worn %d ipd %.3f", H.hmd, H.info.status,
           H.info.worn, (double)H.info.ipd);
-    if (H.hmd < 0)
+    if (H.hmd < 0) {
+        psvr2_notify("HLA-PSVR2: could not open PS VR2 headset. Is it turned on?");
         return -1;
+    }
     H.opened = 1;
     H.failed = 0;
 output:
@@ -1180,8 +1232,10 @@ output:
     rc = sceVrTracker2Initialize(ip);
     int rc2 = rc == 0 ? sceVrTracker2RegisterDevice(0, H.hmd) : -1;
     XRLOG("psvr2: tracker init 0x%08x register 0x%08x", rc, rc2);
-    if (rc != 0 || rc2 != 0)
+    if (rc != 0 || rc2 != 0) {
+        psvr2_notify("HLA-PSVR2: PS VR2 tracker failed to start (check ps5xr log).");
         return -1;
+    }
 
     SizeAlign wb = sceHmd2ReprojectionQueryBufferSizeAlign();
     SizeAlign db = sceHmd2ReprojectionQueryDisplayBufferSizeAlign();
@@ -1334,6 +1388,7 @@ int psvr2_output_start(uint32_t eye_w, uint32_t eye_h, void *const *buffers, int
     XRLOG("psvr2: EnableVrMode(0x%lx) -> 0x%08x, VR port 0x%08x", (unsigned long)vr, rc, H.vh);
     if (H.vh < 0) {
         sceHmd2ReprojectionDisableVrMode();
+        psvr2_notify("HLA-PSVR2: failed to open PS VR2 display output. Is the headset on?");
         return -1;
     }
     const uint32_t tw = 2 * eye_w, th = eye_h;
@@ -1357,6 +1412,7 @@ int psvr2_output_start(uint32_t eye_w, uint32_t eye_h, void *const *buffers, int
         sceVideoOutClose(H.vh);
         H.vh = -1;
         sceHmd2ReprojectionDisableVrMode();
+        psvr2_notify("HLA-PSVR2: failed to register VR buffers (check ps5xr log).");
         return -1;
     }
     H.mode = PSVR2_MODE_90;
